@@ -15,7 +15,10 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .coordinator import TibberBatteryDataCoordinator
+from .coordinator import (
+    TibberBatteryDataCoordinator,
+    get_or_create_battery_coordinator,
+)
 from .public_client import TibberPublicAPI
 
 _LOGGER = logging.getLogger(__name__)
@@ -182,20 +185,16 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
             )
         if device.get("type") == "battery":
             battery_id = device["id"]
-            battery_coordinators = entry_data.setdefault("battery_coordinators", {})
-            if battery_id not in battery_coordinators:
-                coordinator = TibberBatteryDataCoordinator(
-                    hass,
-                    api,
-                    config_entry.data["home_id"],
-                    battery_id,
-                    config_entry=config_entry,
-                )
-                battery_coordinators[battery_id] = coordinator
-            else:
-                coordinator = battery_coordinators[battery_id]
-
-            await coordinator.async_config_entry_first_refresh()
+            coordinator = get_or_create_battery_coordinator(
+                hass,
+                entry_data,
+                api,
+                config_entry.data["home_id"],
+                battery_id,
+                config_entry=config_entry,
+            )
+            if coordinator.data is None:
+                await coordinator.async_config_entry_first_refresh()
 
             sensors.extend(
                 BatterySavingsSensor(

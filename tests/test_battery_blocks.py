@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from custom_components.tibber_grid_reward.battery_blocks import (
     BatteryDataBlock,
+    BatteryOperationModeBlock,
     BatteryPlannedBlock,
     BatteryQueryComposer,
     BatterySavingsBlock,
@@ -507,3 +508,32 @@ def test_battery_blocks_malformed_items():
     assert len(parsed_planned) == 1
     assert parsed_planned[0]["time"] == "2026-09-20T10:00:00Z"
     assert parsed_planned[0]["state_of_charge"] == 80.0
+
+
+def test_operation_mode_block_parses_current_and_supported():
+    block = BatteryOperationModeBlock()
+    parsed = block.parse_response(
+        {
+            "battery": {
+                "currentOperationMode": {"value": "SMART_EARNINGS"},
+                "supportedOperationModes": [
+                    {"value": "BASIC", "enabled": True},
+                    {"value": "SMART_EARNINGS", "enabled": True},
+                    {"value": "SOMETHING_ELSE", "enabled": False},
+                ],
+            }
+        }
+    )
+    assert parsed["current"] == "SMART_EARNINGS"
+    assert parsed["supported"] == ["BASIC", "SMART_EARNINGS"]
+
+
+def test_operation_mode_block_handles_missing_battery():
+    parsed = BatteryOperationModeBlock().parse_response({})
+    assert parsed == {"current": None, "supported": []}
+
+
+def test_operation_mode_block_queries_the_device():
+    fragment = BatteryOperationModeBlock().get_query_fragment()
+    assert "battery(id: $deviceId)" in fragment
+    assert "currentOperationMode" in fragment

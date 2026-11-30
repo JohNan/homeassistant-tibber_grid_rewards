@@ -9,10 +9,20 @@ from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
+from .coordinator import (
+    TibberQueryDataCoordinator,
+    get_or_create_battery_coordinator,
+)
 
 _LOGGER = logging.getLogger(__name__)
+
+# Tibber reports smart control as an operation mode rather than a boolean:
+# SMART_EARNINGS when it is steering the battery, BASIC when it is not.
+SMART_CONTROL_MODE = "SMART_EARNINGS"
+MANUAL_CONTROL_MODE = "BASIC"
 
 
 async def async_setup_entry(
@@ -38,6 +48,26 @@ async def async_setup_entry(
             entities.append(entity)
             entry_data["grid_reward_devices"].append(entity)
             entry_data["vehicle_devices"][vehicle_id].append(entity)
+        elif device["type"] == "battery":
+            coordinator = get_or_create_battery_coordinator(
+                hass,
+                entry_data,
+                api,
+                config_entry.data["home_id"],
+                device["id"],
+                config_entry=config_entry,
+            )
+            if coordinator.data is None:
+                await coordinator.async_config_entry_first_refresh()
+            entities.append(
+                BatterySmartControlSwitch(
+                    api,
+                    coordinator,
+                    config_entry.entry_id,
+                    device,
+                    config_entry.data["home_id"],
+                )
+            )
 
     async_add_entities(entities)
 
@@ -137,3 +167,89 @@ class SmartChargingSwitch(SwitchEntity):
         )
         self._attr_is_on = False
         self.async_write_ha_state()
+
+
+class BatterySmartControlSwitch(
+    CoordinatorEntity[TibberQueryDataCoordinator], SwitchEntity
+):
+    """Tibber's smart control of a home battery.
+
+    On, Tibber optimises charging and discharging against electricity
+    prices, solar production and the grid's needs. Off, the battery is
+    left alone. This is the same toggle as "Smartstyrning" in the app.
+    """
+
+    def __init__(
+        self,
+        api,
+        coordinator: TibberQueryDataCoordinator,
+        entry_id: str,
+        device: dict[str, Any],
+        home_id: str,
+    ) -> None:
+        """Initialize the switch entity."""
+        super().__init__(coordinator)
+        self._api = api
+        self._entry_id = entry_id
+        self._home_id = home_id
+        self._device_id = device["id"]
+        self._device_name = device.get("name", self._device_id)
+        self._attr_name = f"{self._device_name} Smart Control"
+        self._attr_unique_id = f"{self._device_id}_smart_control_switch"
+        self._attr_icon = "mdi:home-battery"
+        # Set straight after a mutation and cleared by the next poll, so the
+        # toggle does not snap back while Tibber catches up.
+        self._pending_mode: str | None = None
+
+    @property
+    def device_info(self):
+        """Return device information."""
+        return {
+            "identifiers": {(DOMAIN, self._device_id)},
+            "name": self._device_name,
+            "manufacturer": "Tibber",
+        }
+
+    def _reported_mode(self) -> str | None:
+        """Return the operation mode from the latest poll."""
+        data = self.coordinator.data
+        if not data:
+            return None
+        return (data.get("operation_mode") or {}).get("current")
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether Tibber is currently steering the battery."""
+        mode = self._pending_mode or self._reported_mode()
+        if mode is None:
+            return None
+        return mode == SMART_CONTROL_MODE
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Let a fresh poll supersede the value set by a mutation."""
+        self._pending_mode = None
+        super()._handle_coordinator_update()
+
+    async def _async_set_smart_control(self, enabled: bool) -> None:
+        """Send the mutation and adopt the mode Tibber reports back."""
+        mode = await self._api.set_battery_smart_control(
+            home_id=self._home_id,
+            battery_id=self._device_id,
+            enabled=enabled,
+        )
+        self._pending_mode = mode or (
+            SMART_CONTROL_MODE if enabled else MANUAL_CONTROL_MODE
+        )
+        self.async_write_ha_state()
+        await self.coordinator.async_request_refresh()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Hand control of the battery to Tibber."""
+        _LOGGER.debug("Turning on Smart Control for %s", self.entity_id)
+        await self._async_set_smart_control(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Stop Tibber from steering the battery."""
+        _LOGGER.debug("Turning off Smart Control for %s", self.entity_id)
+        await self._async_set_smart_control(False)
