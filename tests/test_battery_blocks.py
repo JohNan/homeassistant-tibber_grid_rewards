@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from custom_components.tibber_grid_reward.battery_blocks import (
+    DEFAULT_BATTERY_BLOCKS,
     BatteryDataBlock,
     BatteryOperationModeBlock,
     BatteryPlannedBlock,
@@ -62,8 +63,13 @@ email"""
 def test_battery_query_composer_defaults():
     """Test BatteryQueryComposer default blocks and query generation."""
     composer = BatteryQueryComposer(operation_name="GetBatteryDetails")
-    assert len(composer.blocks) == 3
-    assert [b.name for b in composer.blocks] == ["savings", "activity", "planned"]
+    assert len(composer.blocks) == len(DEFAULT_BATTERY_BLOCKS)
+    assert [b.name for b in composer.blocks] == [
+        "savings",
+        "activity",
+        "planned",
+        "operation_mode",
+    ]
 
     now = datetime(2026, 9, 19, 12, 0, 0, tzinfo=UTC)
     variables = composer.build_variables(now, "home_123", "bat_456")
@@ -95,7 +101,7 @@ def test_battery_query_composer_add_custom_block():
     composer = BatteryQueryComposer()
     composer.add_block(CustomTestBlock())
 
-    assert len(composer.blocks) == 4
+    assert len(composer.blocks) == len(DEFAULT_BATTERY_BLOCKS) + 1
     now = datetime(2026, 9, 19, 12, 0, 0, tzinfo=UTC)
     variables = composer.build_variables(now, "home_123", "bat_456")
     assert variables["customParam"] is True
