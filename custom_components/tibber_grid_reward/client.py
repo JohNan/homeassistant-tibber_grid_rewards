@@ -297,6 +297,63 @@ class TibberAPI:
         except Exception as e:
             raise TibberException from e
 
+    async def set_battery_smart_control(
+        self, home_id: str, battery_id: str, enabled: bool
+    ) -> str | None:
+        """Enable or disable Tibber's smart control of a home battery.
+
+        Returns the resulting operation mode reported by Tibber, so the
+        caller can reflect the real state rather than the requested one.
+        """
+        _LOGGER.debug("Setting smart control to %s for battery %s", enabled, battery_id)
+        token = await self.fetch_token()
+        headers = {"Authorization": f"Bearer {token}"}
+        payload = {
+            "operationName": "SetSmartControl",
+            "variables": {
+                "homeId": home_id,
+                "batteryId": battery_id,
+                "enabled": enabled,
+            },
+            "query": """
+            mutation SetSmartControl($homeId: String!, $batteryId: String!, $enabled: Boolean!) {
+              me {
+                home(id: $homeId) {
+                  battery(id: $batteryId) {
+                    setSmartControl(enabled: $enabled) {
+                      currentOperationMode
+                    }
+                  }
+                }
+              }
+            }
+            """,
+        }
+        try:
+            response = await self._client.post(
+                GRAPHQL_URL, headers=headers, json=payload
+            )
+            response.raise_for_status()
+            res_json = response.json()
+            if errors := res_json.get("errors"):
+                raise TibberException(
+                    f"Failed to set smart control for battery {battery_id}: {errors}"
+                )
+            mode = (
+                (((res_json.get("data") or {}).get("me") or {}).get("home") or {})
+                .get("battery", {})
+                .get("setSmartControl", {})
+                .get("currentOperationMode")
+            )
+            _LOGGER.debug("Smart control updated, operation mode is now %s", mode)
+            return mode
+        except httpx.HTTPStatusError as e:
+            raise TibberConnectionError from e
+        except TibberException:
+            raise
+        except Exception as e:
+            raise TibberException from e
+
     async def validate_grid_reward(self, home_id: str) -> dict[str, Any] | None:
         _LOGGER.debug("Validating grid reward for home: %s", home_id)
         token = await self.fetch_token()

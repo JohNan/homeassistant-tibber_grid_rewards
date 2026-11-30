@@ -1,11 +1,13 @@
 """Tests for the Tibber Grid Reward switch platform."""
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from custom_components.tibber_grid_reward.const import DOMAIN
+from custom_components.tibber_grid_reward.coordinator import TibberBlockData
 from custom_components.tibber_grid_reward.switch import (
+    BatterySmartControlSwitch,
     SmartChargingSwitch,
     async_setup_entry,
 )
@@ -130,11 +132,126 @@ async def test_async_setup_entry(mock_api, device):
     }
 
     async_add_entities = MagicMock()
-    await async_setup_entry(hass, config_entry, async_add_entities)
+    coordinator = MagicMock()
+    coordinator.data = TibberBlockData({"operation_mode": {"current": "BASIC"}})
+    with patch(
+        "custom_components.tibber_grid_reward.switch.get_or_create_battery_coordinator",
+        return_value=coordinator,
+    ):
+        await async_setup_entry(hass, config_entry, async_add_entities)
 
     async_add_entities.assert_called_once()
     entities = async_add_entities.call_args[0][0]
-    assert len(entities) == 1
+    assert len(entities) == 2
     assert isinstance(entities[0], SmartChargingSwitch)
+    assert isinstance(entities[1], BatterySmartControlSwitch)
     assert entities[0] in hass.data[DOMAIN]["test_entry"]["grid_reward_devices"]
     assert entities[0] in hass.data[DOMAIN]["test_entry"]["vehicle_devices"]["vehicle1"]
+
+
+@pytest.fixture
+def battery_device():
+    return {"id": "battery1", "type": "battery", "name": "Batty"}
+
+
+def _battery_switch(mode: str | None, api=None):
+    """Build a battery switch whose coordinator reports the given mode."""
+    coordinator = MagicMock()
+    coordinator.data = (
+        TibberBlockData({"operation_mode": {"current": mode}})
+        if mode is not None
+        else TibberBlockData({})
+    )
+    coordinator.async_request_refresh = AsyncMock()
+    switch = BatterySmartControlSwitch(
+        api or MagicMock(),
+        coordinator,
+        "test_entry_id",
+        {"id": "battery1", "type": "battery", "name": "Batty"},
+        "test_home_id",
+    )
+    switch.async_write_ha_state = MagicMock()
+    return switch
+
+
+def test_battery_switch_initial_state():
+    switch = _battery_switch("SMART_EARNINGS")
+    assert switch.name == "Batty Smart Control"
+    assert switch.unique_id == "battery1_smart_control_switch"
+    assert switch.icon == "mdi:home-battery"
+    assert switch.is_on is True
+
+
+def test_battery_switch_device_info():
+    switch = _battery_switch("BASIC")
+    assert switch.device_info == {
+        "identifiers": {(DOMAIN, "battery1")},
+        "name": "Batty",
+        "manufacturer": "Tibber",
+    }
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [("SMART_EARNINGS", True), ("BASIC", False), (None, None)],
+)
+def test_battery_switch_reflects_operation_mode(mode, expected):
+    assert _battery_switch(mode).is_on is expected
+
+
+def test_battery_switch_unknown_without_data():
+    switch = _battery_switch("BASIC")
+    switch.coordinator.data = None
+    assert switch.is_on is None
+
+
+async def test_battery_switch_turn_on():
+    api = MagicMock()
+    api.set_battery_smart_control = AsyncMock(return_value="SMART_EARNINGS")
+    switch = _battery_switch("BASIC", api)
+
+    await switch.async_turn_on()
+
+    api.set_battery_smart_control.assert_awaited_once_with(
+        home_id="test_home_id", battery_id="battery1", enabled=True
+    )
+    assert switch.is_on is True
+    switch.coordinator.async_request_refresh.assert_awaited_once()
+
+
+async def test_battery_switch_turn_off():
+    api = MagicMock()
+    api.set_battery_smart_control = AsyncMock(return_value="BASIC")
+    switch = _battery_switch("SMART_EARNINGS", api)
+
+    await switch.async_turn_off()
+
+    api.set_battery_smart_control.assert_awaited_once_with(
+        home_id="test_home_id", battery_id="battery1", enabled=False
+    )
+    assert switch.is_on is False
+
+
+async def test_battery_switch_falls_back_when_mutation_returns_nothing():
+    """A mutation that answers without a mode still flips the toggle."""
+    api = MagicMock()
+    api.set_battery_smart_control = AsyncMock(return_value=None)
+    switch = _battery_switch("BASIC", api)
+
+    await switch.async_turn_on()
+
+    assert switch.is_on is True
+
+
+async def test_battery_switch_poll_supersedes_mutation_result():
+    """A later poll wins over the value adopted from the mutation."""
+    api = MagicMock()
+    api.set_battery_smart_control = AsyncMock(return_value="SMART_EARNINGS")
+    switch = _battery_switch("BASIC", api)
+    await switch.async_turn_on()
+    assert switch.is_on is True
+
+    switch.coordinator.data = TibberBlockData({"operation_mode": {"current": "BASIC"}})
+    switch._handle_coordinator_update()
+
+    assert switch.is_on is False

@@ -188,5 +188,33 @@ class TibberQueryDataCoordinator(DataUpdateCoordinator[TibberBlockData]):
             ) from err
 
 
+def get_or_create_battery_coordinator(
+    hass: HomeAssistant,
+    entry_data: dict[str, Any],
+    api: TibberAPI,
+    home_id: str,
+    battery_id: str,
+    config_entry: Any = None,
+) -> TibberQueryDataCoordinator:
+    """Return the shared coordinator for one battery, creating it if needed.
+
+    Platforms are set up concurrently, so either sensor or switch may reach
+    a given battery first. Sharing one coordinator keeps them to a single
+    poll instead of one per platform.
+    """
+    coordinators = entry_data.setdefault("battery_coordinators", {})
+    coordinator = coordinators.get(battery_id)
+    if coordinator is None:
+        coordinator = TibberQueryDataCoordinator(
+            hass,
+            api,
+            home_id,
+            battery_id,
+            config_entry=config_entry,
+        )
+        coordinators[battery_id] = coordinator
+    return coordinator
+
+
 # Backward compatibility alias
 TibberBatteryDataCoordinator = TibberQueryDataCoordinator

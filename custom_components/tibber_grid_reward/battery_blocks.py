@@ -188,16 +188,55 @@ class BatteryPlannedBlock(GraphQLQueryBlock):
         return planned
 
 
+class BatteryOperationModeBlock(GraphQLQueryBlock):
+    """Telemetry block for the battery's operation mode.
+
+    SMART_EARNINGS means Tibber's smart control is steering the battery,
+    BASIC means it is left alone. The supported modes are read along with
+    the current one, since Tibber marks individually which modes a given
+    battery may actually be switched to.
+    """
+
+    name = "operation_mode"
+    root_field = "me.home"
+
+    def get_query_fragment(self) -> str:
+        return """battery(id: $deviceId) {
+  currentOperationMode {
+    value
+  }
+  supportedOperationModes {
+    value
+    enabled
+  }
+}"""
+
+    def parse_response(self, root_data: dict[str, Any]) -> dict[str, Any]:
+        battery_data = root_data.get("battery") or {}
+        current = battery_data.get("currentOperationMode") or {}
+        supported = [
+            mode.get("value")
+            for mode in battery_data.get("supportedOperationModes") or []
+            if isinstance(mode, dict) and mode.get("enabled") and mode.get("value")
+        ]
+        return {
+            "current": current.get("value"),
+            "supported": supported,
+        }
+
+
 DEFAULT_BATTERY_BLOCKS: tuple[GraphQLQueryBlock, ...] = (
     BatterySavingsBlock(),
     BatteryActivityBlock(),
     BatteryPlannedBlock(),
+    BatteryOperationModeBlock(),
 )
 
 # Register pre-made battery blocks in the global registry
 GLOBAL_QUERY_BLOCK_REGISTRY.register(BatterySavingsBlock, "savings")
 GLOBAL_QUERY_BLOCK_REGISTRY.register(BatteryActivityBlock, "activity")
 GLOBAL_QUERY_BLOCK_REGISTRY.register(BatteryPlannedBlock, "planned")
+GLOBAL_QUERY_BLOCK_REGISTRY.register(BatteryOperationModeBlock, "operation_mode")
 
 
 def create_battery_query_composer(

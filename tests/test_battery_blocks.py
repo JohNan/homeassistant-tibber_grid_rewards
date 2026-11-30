@@ -5,7 +5,9 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from custom_components.tibber_grid_reward.battery_blocks import (
+    DEFAULT_BATTERY_BLOCKS,
     BatteryDataBlock,
+    BatteryOperationModeBlock,
     BatteryPlannedBlock,
     BatteryQueryComposer,
     BatterySavingsBlock,
@@ -61,8 +63,13 @@ email"""
 def test_battery_query_composer_defaults():
     """Test BatteryQueryComposer default blocks and query generation."""
     composer = BatteryQueryComposer(operation_name="GetBatteryDetails")
-    assert len(composer.blocks) == 3
-    assert [b.name for b in composer.blocks] == ["savings", "activity", "planned"]
+    assert len(composer.blocks) == len(DEFAULT_BATTERY_BLOCKS)
+    assert [b.name for b in composer.blocks] == [
+        "savings",
+        "activity",
+        "planned",
+        "operation_mode",
+    ]
 
     now = datetime(2026, 9, 19, 12, 0, 0, tzinfo=UTC)
     variables = composer.build_variables(now, "home_123", "bat_456")
@@ -94,7 +101,7 @@ def test_battery_query_composer_add_custom_block():
     composer = BatteryQueryComposer()
     composer.add_block(CustomTestBlock())
 
-    assert len(composer.blocks) == 4
+    assert len(composer.blocks) == len(DEFAULT_BATTERY_BLOCKS) + 1
     now = datetime(2026, 9, 19, 12, 0, 0, tzinfo=UTC)
     variables = composer.build_variables(now, "home_123", "bat_456")
     assert variables["customParam"] is True
@@ -507,3 +514,32 @@ def test_battery_blocks_malformed_items():
     assert len(parsed_planned) == 1
     assert parsed_planned[0]["time"] == "2026-09-20T10:00:00Z"
     assert parsed_planned[0]["state_of_charge"] == 80.0
+
+
+def test_operation_mode_block_parses_current_and_supported():
+    block = BatteryOperationModeBlock()
+    parsed = block.parse_response(
+        {
+            "battery": {
+                "currentOperationMode": {"value": "SMART_EARNINGS"},
+                "supportedOperationModes": [
+                    {"value": "BASIC", "enabled": True},
+                    {"value": "SMART_EARNINGS", "enabled": True},
+                    {"value": "SOMETHING_ELSE", "enabled": False},
+                ],
+            }
+        }
+    )
+    assert parsed["current"] == "SMART_EARNINGS"
+    assert parsed["supported"] == ["BASIC", "SMART_EARNINGS"]
+
+
+def test_operation_mode_block_handles_missing_battery():
+    parsed = BatteryOperationModeBlock().parse_response({})
+    assert parsed == {"current": None, "supported": []}
+
+
+def test_operation_mode_block_queries_the_device():
+    fragment = BatteryOperationModeBlock().get_query_fragment()
+    assert "battery(id: $deviceId)" in fragment
+    assert "currentOperationMode" in fragment

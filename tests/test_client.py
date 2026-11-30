@@ -1304,3 +1304,56 @@ def test_subscription_error_escalation_unknown_sub_and_stable_recovery(
         client._clear_stable_backoffs(sub_map_active, sub_started_at_active)
         assert stable_target not in client._sub_backoff
         assert short_target in client._sub_backoff
+
+
+async def test_set_battery_smart_control(client: TibberAPI):
+    """Test enabling smart control and reading back the resulting mode."""
+    mock_token_response = MagicMock(spec=httpx.Response)
+    mock_token_response.status_code = 200
+    mock_token_response.json.return_value = {"token": "test_token"}
+
+    mock_mutation_response = MagicMock(spec=httpx.Response)
+    mock_mutation_response.status_code = 200
+    mock_mutation_response.json.return_value = {
+        "data": {
+            "me": {
+                "home": {
+                    "battery": {
+                        "setSmartControl": {"currentOperationMode": "SMART_EARNINGS"}
+                    }
+                }
+            }
+        }
+    }
+
+    client._client.post.side_effect = [mock_token_response, mock_mutation_response]
+
+    with patch("jwt.decode", return_value={"exp": 9999999999}):
+        mode = await client.set_battery_smart_control("home1", "battery1", True)
+
+    assert mode == "SMART_EARNINGS"
+    mutation_call_args = client._client.post.call_args_list[1]
+    assert mutation_call_args.kwargs["json"]["variables"] == {
+        "homeId": "home1",
+        "batteryId": "battery1",
+        "enabled": True,
+    }
+
+
+async def test_set_battery_smart_control_raises_on_graphql_error(client: TibberAPI):
+    """Test that a GraphQL error is surfaced rather than silently ignored."""
+    mock_token_response = MagicMock(spec=httpx.Response)
+    mock_token_response.status_code = 200
+    mock_token_response.json.return_value = {"token": "test_token"}
+
+    mock_error_response = MagicMock(spec=httpx.Response)
+    mock_error_response.status_code = 200
+    mock_error_response.json.return_value = {"errors": [{"message": "nope"}]}
+
+    client._client.post.side_effect = [mock_token_response, mock_error_response]
+
+    with (
+        patch("jwt.decode", return_value={"exp": 9999999999}),
+        pytest.raises(TibberException),
+    ):
+        await client.set_battery_smart_control("home1", "battery1", False)
