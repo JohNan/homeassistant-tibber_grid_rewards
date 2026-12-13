@@ -45,6 +45,17 @@ BATTERY_SAVINGS_SENSORS: tuple[SensorEntityDescription, ...] = (
     ),
 )
 
+# Additional battery-specific savings, using the existing coordinator.
+BATTERY_SAVINGS_SENSORS += tuple(
+    SensorEntityDescription(
+        key=f"{period}_{kind}",
+        name=f"{label} {period_name}",
+        device_class=SensorDeviceClass.MONETARY,
+    )
+    for period, period_name in (("TODAY", "Today"), ("WEEK", "This Week"), ("MONTH", "This Month"))
+    for kind, label in (("EARNING_SAVINGS", "Smart Savings"), ("GRID_REWARD_INCL_VAT", "Grid Rewards"))
+)
+
 BATTERY_ACTIVITY_SENSOR_DESCRIPTION = SensorEntityDescription(
     key="battery_activity_reason",
     name="Activity Reason",
@@ -93,6 +104,11 @@ GRID_REWARD_SENSORS: tuple[SensorEntityDescription, ...] = (
     SensorEntityDescription(
         key="grid_reward_current_month",
         name="Grid Reward Current Month",
+        device_class=SensorDeviceClass.MONETARY,
+    ),
+    SensorEntityDescription(
+        key="all_time",
+        name="All Time",
         device_class=SensorDeviceClass.MONETARY,
     ),
     SensorEntityDescription(
@@ -281,6 +297,9 @@ class GridRewardSensor(SensorEntity):
             if reasons:
                 return ", ".join(reasons)
             return data.get("state", {}).get("reason")
+        if self.entity_description.key == "all_time":
+            self._attr_native_unit_of_measurement = data.get("rewardCurrency")
+            return data.get("rewardAllTime")
         if self.entity_description.key == "grid_reward_current_month":
             self._attr_native_unit_of_measurement = data.get("rewardCurrency")
             return data.get("rewardCurrentMonth")
