@@ -27,6 +27,7 @@ def device():
 @pytest.fixture
 def switch_entity(mock_api, device):
     switch = SmartChargingSwitch(mock_api, "test_entry_id", device, "test_home_id")
+    switch.hass = MagicMock()
     switch.async_write_ha_state = MagicMock()
     return switch
 
@@ -138,3 +139,24 @@ async def test_async_setup_entry(mock_api, device):
     assert isinstance(entities[0], SmartChargingSwitch)
     assert entities[0] in hass.data[DOMAIN]["test_entry"]["grid_reward_devices"]
     assert entities[0] in hass.data[DOMAIN]["test_entry"]["vehicle_devices"]["vehicle1"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"flexDevices": [{"vehicleId": "v1", "isSmartChargingEnabled": True}]},
+        {
+            "userSettings": [
+                {"key": "online.vehicle.smartCharging.isEnabled", "value": True}
+            ]
+        },
+        {"smartChargingStatus": "enabled"},
+    ],
+)
+def test_update_data_on_disabled_switch_does_not_raise(data):
+    """A disabled entity has no hass, but must not break the update loop."""
+    switch = SmartChargingSwitch(MagicMock(), "entry", {"id": "v1"}, "home")
+
+    switch.update_data(data)
+
+    assert switch.is_on is True
