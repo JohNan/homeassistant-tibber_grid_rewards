@@ -16,18 +16,21 @@ from custom_components.tibber_grid_reward.sensor import (
     BATTERY_ACTIVITY_SENSOR_DESCRIPTION,
     BATTERY_PLANNED_SENSOR_DESCRIPTION,
     BATTERY_SAVINGS_SENSORS,
+    BATTERY_VALUE_ITEM_SENSORS,
     FLEX_DEVICE_SENSORS,
     GRID_REWARD_SENSORS,
     PRICE_SENSOR_DESCRIPTION,
     BatteryActivitySensor,
     BatteryPlannedActivitySensor,
     BatterySavingsSensor,
+    BatteryValueItemSensor,
     FlexDeviceSensor,
     GridRewardCurrentDaySensor,
     GridRewardSensor,
     PriceSensor,
     RewardSessionSensor,
     VehicleBatterySensor,
+    VehicleGridRewardSensor,
     _VehicleBatterySensorManager,
     async_setup_entry,
 )
@@ -505,8 +508,22 @@ async def test_vehicle_battery_sensor_manager_offline_adds_nothing(mock_api):
     async_add_entities.assert_not_called()
 
 
-async def test_vehicle_battery_sensor_setup(mock_api, mock_hass, mock_config_entry):
+@patch("custom_components.tibber_grid_reward.vehicle_rewards.Store")
+async def test_vehicle_battery_sensor_setup(
+    mock_store_cls, mock_api, mock_hass, mock_config_entry
+):
     """Test setup of VehicleBatterySensor in async_setup_entry."""
+    mock_store_cls.return_value.async_load = AsyncMock(return_value=None)
+    mock_api.execute_query_blocks = AsyncMock(
+        return_value={
+            "vehicle_charging": {
+                "sessionStartedAt": "2026-12-26T18:22:07+01:00",
+                "currency": "EUR",
+                "days": [],
+                "summary": {"gridRewards": 0},
+            }
+        }
+    )
     device = {"id": "vehicle1", "type": "vehicle", "name": "My Car"}
     mock_config_entry.data["flex_devices"] = [device]
     mock_hass.data[DOMAIN][mock_config_entry.entry_id] = {
@@ -526,6 +543,26 @@ async def test_vehicle_battery_sensor_setup(mock_api, mock_hass, mock_config_ent
     async_add_entities.assert_called_once()
     added_entities = async_add_entities.call_args[0][0]
     assert not any(isinstance(e, VehicleBatterySensor) for e in added_entities)
+    reward_sensors = [
+        e for e in added_entities if isinstance(e, VehicleGridRewardSensor)
+    ]
+    assert [e.unique_id for e in reward_sensors] == [
+        "vehicle1_grid_rewards_last_session",
+        "vehicle1_grid_rewards_today",
+    ]
+    assert reward_sensors[1].name == "My Car Grid Rewards Today"
+    assert reward_sensors[1].native_unit_of_measurement == "EUR"
+    assert reward_sensors[0].name == "My Car Grid Rewards Last Session"
+    assert reward_sensors[0].native_unit_of_measurement == "EUR"
+    assert reward_sensors[0].native_value == 0
+    assert (
+        "vehicle1"
+        in (
+            mock_hass.data[DOMAIN][mock_config_entry.entry_id][
+                "vehicle_reward_coordinators"
+            ]
+        )
+    )
 
     vehicle_devices = mock_hass.data[DOMAIN][mock_config_entry.entry_id][
         "vehicle_devices"
@@ -710,9 +747,11 @@ async def test_battery_sensor_setup_in_async_setup_entry(
     async_add_entities.assert_called_once()
     added = async_add_entities.call_args[0][0]
 
-    # Verify entities: 3 savings, 1 activity, 1 planned, 3 flex sensors
+    # Verify entities: 3 savings, 6 value items, 1 activity, 1 planned, 3 flex
     battery_savings = [e for e in added if isinstance(e, BatterySavingsSensor)]
     assert len(battery_savings) == 3
+    value_item_sensors = [e for e in added if isinstance(e, BatteryValueItemSensor)]
+    assert len(value_item_sensors) == 6
     assert any(isinstance(e, BatteryActivitySensor) for e in added)
     assert any(isinstance(e, BatteryPlannedActivitySensor) for e in added)
     flex_sensors = [e for e in added if isinstance(e, FlexDeviceSensor)]
@@ -814,3 +853,65 @@ async def test_flex_device_grid_reward_reason_and_attributes(mock_api, entry_id)
         "state": "GridRewardAvailable",
         "kind": "DISCHARGE",
     }
+
+
+def test_battery_value_item_sensors(mock_api, entry_id):
+    """Test the per-kind battery value sensors."""
+    device = {"id": "battery1", "type": "battery", "name": "Solis"}
+    coordinator = MagicMock(spec=TibberBatteryDataCoordinator)
+    coordinator.data = TibberBatteryData(
+        savings={},
+        activity=[],
+        planned=[],
+        value_items={
+            "WEEK": {
+                "GRID_REWARD_INCL_VAT": {
+                    "value": 0.52,
+                    "unit": "EUR",
+                    "kind": "GRID_REWARD_INCL_VAT",
+                },
+            },
+            "MONTH": {
+                "TOTAL": {"value": 59.40, "unit": "EUR", "kind": "TOTAL"},
+                "EARNING_SAVINGS": {
+                    "value": 58.88,
+                    "unit": "EUR",
+                    "kind": "EARNING_SAVINGS",
+                },
+                "GRID_REWARD_INCL_VAT": {
+                    "value": 0.52,
+                    "unit": "EUR",
+                    "kind": "GRID_REWARD_INCL_VAT",
+                },
+            },
+        },
+    )
+    by_key = {
+        d.key: BatteryValueItemSensor(coordinator, entry_id, device, d)
+        for d in BATTERY_VALUE_ITEM_SENSORS
+    }
+    assert set(by_key) == {
+        "grid_reward_incl_vat_today",
+        "grid_reward_incl_vat_week",
+        "grid_reward_incl_vat_month",
+        "earning_savings_today",
+        "earning_savings_week",
+        "earning_savings_month",
+    }
+
+    month_rewards = by_key["grid_reward_incl_vat_month"]
+    assert month_rewards.name == "Solis Grid Rewards This Month"
+    assert month_rewards.unique_id == "battery1_grid_reward_incl_vat_month"
+    assert month_rewards.native_value == 0.52
+    assert month_rewards.native_unit_of_measurement == "EUR"
+    assert month_rewards.device_info["identifiers"] == {(DOMAIN, "battery1")}
+
+    assert by_key["earning_savings_month"].native_value == 58.88
+    assert by_key["grid_reward_incl_vat_week"].native_value == 0.52
+    # Kind missing for this period, or period missing entirely
+    assert by_key["earning_savings_week"].native_value is None
+    assert by_key["grid_reward_incl_vat_today"].native_value is None
+    assert by_key["grid_reward_incl_vat_today"].native_unit_of_measurement is None
+
+    coordinator.data = TibberBatteryData()
+    assert month_rewards.native_value is None

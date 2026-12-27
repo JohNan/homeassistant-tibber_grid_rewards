@@ -114,6 +114,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         "flex_devices": entry.data["flex_devices"],
         "grid_reward_devices": [],
         "battery_coordinators": {},
+        "vehicle_reward_coordinators": {},
         "vehicle_devices": {
             device["id"]: []
             for device in entry.data["flex_devices"]
@@ -151,6 +152,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
                 hass,
                 coordinator.async_request_refresh(),
                 name=f"{DOMAIN} battery refresh",
+            )
+
+        for coordinator in entry_data.get("vehicle_reward_coordinators", {}).values():
+            entry.async_create_background_task(
+                hass,
+                coordinator.async_request_refresh(),
+                name=f"{DOMAIN} vehicle reward refresh",
             )
 
     def create_vehicle_update_callback(device_id):
