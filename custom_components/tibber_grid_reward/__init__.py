@@ -135,10 +135,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         daily_tracker.update_monthly_reward(monthly_reward)
 
         grid_reward_state = data.get("state", {}).get("__typename")
-        session_tracker.update_state(grid_reward_state, daily_tracker.daily_reward)
+        session_tracker.update_state(grid_reward_state, monthly_reward)
 
-        for device in entry_data.get("grid_reward_devices", []):
-            device.update_data(data)
+        for device in list(entry_data.get("grid_reward_devices", [])):
+            try:
+                device.update_data(data)
+            except Exception:
+                _LOGGER.exception(
+                    "Error updating grid reward entity %s",
+                    getattr(device, "unique_id", device),
+                )
 
         for coordinator in entry_data.get("battery_coordinators", {}).values():
             entry.async_create_background_task(
@@ -165,7 +171,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
             # response to this very update.
             vehicle_devices = entry_data.get("vehicle_devices", {}).get(device_id, [])
             for sensor in list(vehicle_devices):
-                sensor.update_data(data)
+                try:
+                    sensor.update_data(data)
+                except Exception:
+                    _LOGGER.exception(
+                        "Error updating vehicle entity %s for vehicle %s",
+                        getattr(sensor, "unique_id", sensor),
+                        device_id,
+                    )
 
         return update_vehicle_sensors
 
