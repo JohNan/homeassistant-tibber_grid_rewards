@@ -9,6 +9,7 @@ from custom_components.tibber_grid_reward.battery_blocks import (
     BatteryPlannedBlock,
     BatteryQueryComposer,
     BatterySavingsBlock,
+    BatteryValueItemsBlock,
     GraphQLQueryBlock,
     GraphQLQueryComposer,
 )
@@ -61,8 +62,13 @@ email"""
 def test_battery_query_composer_defaults():
     """Test BatteryQueryComposer default blocks and query generation."""
     composer = BatteryQueryComposer(operation_name="GetBatteryDetails")
-    assert len(composer.blocks) == 3
-    assert [b.name for b in composer.blocks] == ["savings", "activity", "planned"]
+    assert len(composer.blocks) == 4
+    assert [b.name for b in composer.blocks] == [
+        "savings",
+        "activity",
+        "planned",
+        "value_items",
+    ]
 
     now = datetime(2026, 9, 19, 12, 0, 0, tzinfo=UTC)
     variables = composer.build_variables(now, "home_123", "bat_456")
@@ -87,6 +93,8 @@ def test_battery_query_composer_defaults():
         in query
     )
     assert "batteryTimeline(" in query
+    # savings and value_items share one copy of the battery fragment
+    assert query.count("battery(id: $deviceId)") == 1
 
 
 def test_battery_query_composer_add_custom_block():
@@ -94,7 +102,7 @@ def test_battery_query_composer_add_custom_block():
     composer = BatteryQueryComposer()
     composer.add_block(CustomTestBlock())
 
-    assert len(composer.blocks) == 4
+    assert len(composer.blocks) == 5
     now = datetime(2026, 9, 19, 12, 0, 0, tzinfo=UTC)
     variables = composer.build_variables(now, "home_123", "bat_456")
     assert variables["customParam"] is True
@@ -561,3 +569,93 @@ def test_battery_blocks_malformed_items():
     assert len(parsed_planned) == 1
     assert parsed_planned[0]["time"] == "2026-09-20T10:00:00Z"
     assert parsed_planned[0]["state_of_charge"] == 80.0
+
+
+def test_battery_value_items_block():
+    """Test that every value item kind is kept per period."""
+    block = BatteryValueItemsBlock()
+    assert block.name == "value_items"
+    assert block.get_query_fragment() == BatterySavingsBlock().get_query_fragment()
+
+    parsed = block.parse_response(
+        {
+            "battery": {
+                "aggregatedHistory": {
+                    "periods": [
+                        None,
+                        {"key": None, "batteryValueItems": []},
+                        {"key": "TODAY", "batteryValueItems": []},
+                        {
+                            "key": "MONTH",
+                            "batteryValueItems": [
+                                {"value": 59.40, "unit": "EUR", "kind": "TOTAL"},
+                                {
+                                    "value": 58.88,
+                                    "unit": "EUR",
+                                    "kind": "EARNING_SAVINGS",
+                                },
+                                {
+                                    "value": 0.52,
+                                    "unit": "EUR",
+                                    "kind": "GRID_REWARD_INCL_VAT",
+                                },
+                                None,
+                                {"value": 1.0, "unit": "EUR", "kind": None},
+                            ],
+                        },
+                    ]
+                }
+            }
+        }
+    )
+    assert None not in parsed
+    assert parsed["TODAY"] == {}
+    assert parsed["MONTH"]["GRID_REWARD_INCL_VAT"]["value"] == 0.52
+    assert parsed["MONTH"]["EARNING_SAVINGS"]["value"] == 58.88
+    assert parsed["MONTH"]["TOTAL"]["value"] == 59.40
+    assert block.parse_response({}) == {}
+    from custom_components.tibber_grid_reward.query_blocks import (
+        GLOBAL_QUERY_BLOCK_REGISTRY,
+    )
+
+    assert "value_items" in GLOBAL_QUERY_BLOCK_REGISTRY
+
+
+def test_battery_composer_parses_shared_fragment_for_both_blocks():
+    """savings and value_items both parse the single battery field."""
+    composer = BatteryQueryComposer(
+        [BatterySavingsBlock(), BatteryValueItemsBlock()], operation_name="Q"
+    )
+    parsed = composer.parse_response(
+        {
+            "data": {
+                "me": {
+                    "home": {
+                        "battery": {
+                            "aggregatedHistory": {
+                                "periods": [
+                                    {
+                                        "key": "MONTH",
+                                        "batteryValueItems": [
+                                            {
+                                                "value": 59.40,
+                                                "unit": "EUR",
+                                                "kind": "TOTAL",
+                                            },
+                                            {
+                                                "value": 0.52,
+                                                "unit": "EUR",
+                                                "kind": "GRID_REWARD_INCL_VAT",
+                                            },
+                                        ],
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
+    assert parsed["savings"]["MONTH"]["value"] == 59.40
+    assert parsed["value_items"]["MONTH"]["GRID_REWARD_INCL_VAT"]["value"] == 0.52

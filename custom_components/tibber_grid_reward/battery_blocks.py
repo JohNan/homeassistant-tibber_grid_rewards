@@ -68,6 +68,38 @@ class BatterySavingsBlock(GraphQLQueryBlock):
         return savings
 
 
+class BatteryValueItemsBlock(BatterySavingsBlock):
+    """Telemetry block for every battery value item per period and kind.
+
+    Tibber reports, per aggregation period (TODAY, WEEK, MONTH), the value the
+    battery earned split by kind: TOTAL, EARNING_SAVINGS (price arbitrage and
+    self-consumption) and GRID_REWARD_INCL_VAT (Grid Rewards). The savings
+    block only keeps TOTAL; this one keeps them all.
+
+    It reads the same field as BatterySavingsBlock with the same fragment, which
+    the composer includes only once when both blocks are used.
+    """
+
+    name = "value_items"
+
+    def parse_response(self, root_data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        battery_data = root_data.get("battery") or {}
+        periods = (battery_data.get("aggregatedHistory") or {}).get("periods") or []
+        value_items: dict[str, dict[str, Any]] = {}
+        for period in periods:
+            if not isinstance(period, dict):
+                continue
+            key = period.get("key")
+            if not key:
+                continue
+            by_kind: dict[str, Any] = {}
+            for item in period.get("batteryValueItems") or []:
+                if isinstance(item, dict) and item.get("kind"):
+                    by_kind[item["kind"]] = item
+            value_items[key] = by_kind
+        return value_items
+
+
 class BatteryActivityBlock(GraphQLQueryBlock):
     """Telemetry block for battery activity intervals and reason typenames."""
 
@@ -192,12 +224,14 @@ DEFAULT_BATTERY_BLOCKS: tuple[GraphQLQueryBlock, ...] = (
     BatterySavingsBlock(),
     BatteryActivityBlock(),
     BatteryPlannedBlock(),
+    BatteryValueItemsBlock(),
 )
 
 # Register pre-made battery blocks in the global registry
 GLOBAL_QUERY_BLOCK_REGISTRY.register(BatterySavingsBlock, "savings")
 GLOBAL_QUERY_BLOCK_REGISTRY.register(BatteryActivityBlock, "activity")
 GLOBAL_QUERY_BLOCK_REGISTRY.register(BatteryPlannedBlock, "planned")
+GLOBAL_QUERY_BLOCK_REGISTRY.register(BatteryValueItemsBlock, "value_items")
 
 
 def create_battery_query_composer(
