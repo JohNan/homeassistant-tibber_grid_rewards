@@ -27,6 +27,7 @@ from custom_components.tibber_grid_reward.sensor import (
     FlexDeviceSensor,
     GridRewardCurrentDaySensor,
     GridRewardSensor,
+    GridRewardsHistorySensor,
     PriceSensor,
     RewardSessionSensor,
     VehicleBatterySensor,
@@ -509,13 +510,10 @@ async def test_vehicle_battery_sensor_manager_offline_adds_nothing(mock_api):
 
 
 @patch("custom_components.tibber_grid_reward.sensor.async_track_time_change")
-@patch("custom_components.tibber_grid_reward.vehicle_rewards.Store")
 async def test_vehicle_battery_sensor_setup(
-    mock_store_cls, mock_track_time, mock_api, mock_hass, mock_config_entry
+    mock_track_time, mock_api, mock_hass, mock_config_entry
 ):
     """Test setup of VehicleBatterySensor in async_setup_entry."""
-    mock_store_cls.return_value.async_load = AsyncMock(return_value=None)
-    mock_store_cls.return_value.async_save = AsyncMock()
     mock_api.execute_query_blocks = AsyncMock(
         return_value={
             "vehicle_charging": {
@@ -549,18 +547,27 @@ async def test_vehicle_battery_sensor_setup(
         e for e in added_entities if isinstance(e, VehicleGridRewardSensor)
     ]
     assert [e.unique_id for e in reward_sensors] == [
-        "vehicle1_grid_rewards_last_session",
-        "vehicle1_grid_rewards_today",
+        "vehicle1_grid_rewards_last_session"
     ]
-    assert reward_sensors[1].name == "My Car Grid Rewards Today"
-    assert reward_sensors[1].native_unit_of_measurement == "EUR"
-    # Today's total is reset at local midnight, and the listener is removed
-    # when the config entry unloads.
-    coordinator = mock_hass.data[DOMAIN][mock_config_entry.entry_id][
-        "vehicle_reward_coordinators"
-    ]["vehicle1"]
+    # Daily Grid Rewards of all vehicles on the home device, reset at local
+    # midnight; the listener is removed when the config entry unloads.
+    history_sensors = [
+        e for e in added_entities if isinstance(e, GridRewardsHistorySensor)
+    ]
+    assert [e.unique_id for e in history_sensors] == [
+        "test_entry_id_vehicle_grid_rewards_today",
+        "test_entry_id_vehicle_grid_rewards_week",
+        "test_entry_id_vehicle_grid_rewards_month",
+    ]
+    history_coordinator = mock_hass.data[DOMAIN][mock_config_entry.entry_id][
+        "grid_rewards_history_coordinator"
+    ]
     mock_track_time.assert_called_once_with(
-        mock_hass, coordinator.async_handle_midnight, hour=0, minute=0, second=0
+        mock_hass,
+        history_coordinator.async_handle_midnight,
+        hour=0,
+        minute=0,
+        second=0,
     )
     mock_config_entry.async_on_unload.assert_any_call(mock_track_time.return_value)
     assert "periods" in reward_sensors[0]._unrecorded_attributes
@@ -726,8 +733,9 @@ async def test_battery_coordinator_and_sensors(mock_api, entry_id):
     assert empty_attrs["forecast"] == []
 
 
+@patch("custom_components.tibber_grid_reward.sensor.async_track_time_change")
 async def test_battery_sensor_setup_in_async_setup_entry(
-    mock_api, mock_hass, mock_config_entry
+    mock_track_time, mock_api, mock_hass, mock_config_entry
 ):
     """Test full setup of battery sensors with coordinator in async_setup_entry."""
     device = {"id": "battery1", "type": "battery", "name": "Homevolt"}
@@ -759,11 +767,28 @@ async def test_battery_sensor_setup_in_async_setup_entry(
     async_add_entities.assert_called_once()
     added = async_add_entities.call_args[0][0]
 
-    # Verify entities: 3 savings, 6 value items, 1 activity, 1 planned, 3 flex
+    # Verify entities: 3 savings, 3 value items, 1 activity, 1 planned, 3 flex
     battery_savings = [e for e in added if isinstance(e, BatterySavingsSensor)]
     assert len(battery_savings) == 3
     value_item_sensors = [e for e in added if isinstance(e, BatteryValueItemSensor)]
-    assert len(value_item_sensors) == 6
+    assert len(value_item_sensors) == 3
+    # Daily Grid Rewards on the home device: only for the battery kind here.
+    history_sensors = [e for e in added if isinstance(e, GridRewardsHistorySensor)]
+    assert [e.unique_id for e in history_sensors] == [
+        "test_entry_id_battery_grid_rewards_today",
+        "test_entry_id_battery_grid_rewards_week",
+        "test_entry_id_battery_grid_rewards_month",
+    ]
+    entry_data = mock_hass.data[DOMAIN][mock_config_entry.entry_id]
+    history_coordinator = entry_data["grid_rewards_history_coordinator"]
+    mock_track_time.assert_called_once_with(
+        mock_hass,
+        history_coordinator.async_handle_midnight,
+        hour=0,
+        minute=0,
+        second=0,
+    )
+    mock_config_entry.async_on_unload.assert_any_call(mock_track_time.return_value)
     assert any(isinstance(e, BatteryActivitySensor) for e in added)
     assert any(isinstance(e, BatteryPlannedActivitySensor) for e in added)
     flex_sensors = [e for e in added if isinstance(e, FlexDeviceSensor)]
@@ -904,28 +929,24 @@ def test_battery_value_item_sensors(mock_api, entry_id):
         d.key: BatteryValueItemSensor(coordinator, entry_id, device, d)
         for d in BATTERY_VALUE_ITEM_SENSORS
     }
+    # Grid Rewards come from the daily history on the home device instead.
     assert set(by_key) == {
-        "grid_reward_incl_vat_today",
-        "grid_reward_incl_vat_week",
-        "grid_reward_incl_vat_month",
         "earning_savings_today",
         "earning_savings_week",
         "earning_savings_month",
     }
 
-    month_rewards = by_key["grid_reward_incl_vat_month"]
-    assert month_rewards.name == "Solis Grid Rewards This Month"
-    assert month_rewards.unique_id == "battery1_grid_reward_incl_vat_month"
-    assert month_rewards.native_value == 0.52
-    assert month_rewards.native_unit_of_measurement == "EUR"
-    assert month_rewards.device_info["identifiers"] == {(DOMAIN, "battery1")}
+    month_savings = by_key["earning_savings_month"]
+    assert month_savings.name == "Solis Earning Savings This Month"
+    assert month_savings.unique_id == "battery1_earning_savings_month"
+    assert month_savings.native_value == 58.88
+    assert month_savings.native_unit_of_measurement == "EUR"
+    assert month_savings.device_info["identifiers"] == {(DOMAIN, "battery1")}
 
-    assert by_key["earning_savings_month"].native_value == 58.88
-    assert by_key["grid_reward_incl_vat_week"].native_value == 0.52
     # Kind missing for this period, or period missing entirely
     assert by_key["earning_savings_week"].native_value is None
-    assert by_key["grid_reward_incl_vat_today"].native_value is None
-    assert by_key["grid_reward_incl_vat_today"].native_unit_of_measurement is None
+    assert by_key["earning_savings_today"].native_value is None
+    assert by_key["earning_savings_today"].native_unit_of_measurement is None
 
     coordinator.data = TibberBatteryData()
-    assert month_rewards.native_value is None
+    assert month_savings.native_value is None

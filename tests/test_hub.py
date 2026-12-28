@@ -453,7 +453,7 @@ async def test_grid_reward_push_refreshes_batteries(hass, mock_tibber_api):
 
 
 async def test_grid_reward_push_refreshes_vehicle_rewards(hass, mock_tibber_api):
-    """A WebSocket update must refresh every vehicle's charging data."""
+    """A WebSocket update must refresh the vehicles and the daily history."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="user@test.com_home1",
@@ -500,16 +500,18 @@ async def test_grid_reward_push_refreshes_vehicle_rewards(hass, mock_tibber_api)
         update_callback = entry_data["hub"]._home_callbacks[entry.entry_id]
         coordinators = entry_data["vehicle_reward_coordinators"]
         for vehicle_id in ("vehicle1", "vehicle2"):
-            today = MagicMock()
-            today.update.return_value = False
-            today.snapshot.return_value = {"date": None, "total": 0}
             coordinators[vehicle_id] = TibberVehicleRewardCoordinator(
-                hass, mock_tibber_api, "home1", vehicle_id, today, config_entry=entry
+                hass, mock_tibber_api, "home1", vehicle_id, config_entry=entry
             )
+
+        history_coordinator = MagicMock()
+        history_coordinator.async_request_refresh = AsyncMock()
+        entry_data["grid_rewards_history_coordinator"] = history_coordinator
 
         try:
             update_callback({})
             await hass.async_block_till_done()
+            history_coordinator.async_request_refresh.assert_awaited_once()
 
             for coordinator in coordinators.values():
                 assert coordinator.data is not None

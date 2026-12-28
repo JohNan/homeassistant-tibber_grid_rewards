@@ -161,6 +161,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
                 name=f"{DOMAIN} vehicle reward refresh",
             )
 
+        history_coordinator = entry_data.get("grid_rewards_history_coordinator")
+        if history_coordinator is not None:
+            entry.async_create_background_task(
+                hass,
+                history_coordinator.async_request_refresh(),
+                name=f"{DOMAIN} grid rewards history refresh",
+            )
+
     def create_vehicle_update_callback(device_id):
         """Create a callback for a specific vehicle."""
 
