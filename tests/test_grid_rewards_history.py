@@ -209,6 +209,19 @@ def test_totals_unknown_without_data_for_today():
         )
         is None
     )
+    assert (
+        total_for_period(
+            {"from": "x", "to": "y", "days": {}}, "battery", "TODAY", date.today()
+        )
+        is None
+    )
+    # Truthy non-strings are not dates either.
+    assert (
+        total_for_period(
+            {"from": 1, "to": ["x"], "days": {}}, "battery", "TODAY", date.today()
+        )
+        is None
+    )
 
 
 def test_sensors():
@@ -274,3 +287,20 @@ async def test_coordinator_and_midnight(hass):
     finally:
         unsubscribe()
         await coordinator.async_shutdown()
+
+
+async def test_midnight_refresh_bound_to_config_entry(hass):
+    """With a config entry, the midnight refresh is cancelled on unload."""
+    entry = MagicMock()
+    api = MagicMock()
+    coordinator = TibberGridRewardsHistoryCoordinator(
+        hass, api, "home1", config_entry=entry
+    )
+    assert coordinator.config_entry is entry
+    coordinator.async_handle_midnight(datetime.now(UTC))
+
+    entry.async_create_background_task.assert_called_once()
+    args, kwargs = entry.async_create_background_task.call_args
+    assert args[0] is hass
+    assert kwargs["name"] == "tibber_grid_reward grid rewards history refresh"
+    args[1].close()  # the refresh coroutine, never awaited by the mock

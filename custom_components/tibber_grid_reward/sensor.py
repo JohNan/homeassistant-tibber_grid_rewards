@@ -516,7 +516,7 @@ class BatterySavingsSensor(
 class BatteryValueItemSensor(
     CoordinatorEntity[TibberBatteryDataCoordinator], SensorEntity
 ):
-    """One kind of battery value (Grid Rewards, earning savings) for one period."""
+    """One kind of battery value (earning savings) for one period."""
 
     entity_description: BatteryValueItemSensorEntityDescription
 
@@ -568,8 +568,9 @@ class VehicleGridRewardSensor(
 ):
     """Grid Rewards of a vehicle's current or last charging session.
 
-    This is the only vehicle Grid Rewards figure Tibber reports. The charging
-    periods of the session are exposed as attributes.
+    The only Grid Rewards figure Tibber reports per vehicle; daily totals of
+    all vehicles together are on the home device. The charging periods of the
+    session are exposed as attributes.
     """
 
     # A long session has many periods; keep them out of the recorder.

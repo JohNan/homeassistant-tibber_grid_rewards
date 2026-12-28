@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
 from .client import TibberAPI
+from .const import DOMAIN
 from .coordinator import TibberQueryDataCoordinator
 from .query_blocks import (
     GLOBAL_QUERY_BLOCK_REGISTRY,
@@ -177,8 +178,12 @@ def total_for_period(
 
 def _covered_dates(history: dict[str, Any]) -> tuple[date, date] | None:
     """Return the local dates the current period runs from and until."""
-    start = dt_util.parse_datetime(history.get("from") or "")
-    end = dt_util.parse_datetime(history.get("to") or "")
+    start_value = history.get("from")
+    end_value = history.get("to")
+    if not isinstance(start_value, str) or not isinstance(end_value, str):
+        return None
+    start = dt_util.parse_datetime(start_value)
+    end = dt_util.parse_datetime(end_value)
     if start is None or end is None:
         return None
     return dt_util.as_local(start).date(), dt_util.as_local(end).date()
@@ -213,4 +218,12 @@ class TibberGridRewardsHistoryCoordinator(TibberQueryDataCoordinator):
         data on the first of the month.
         """
         self.async_update_listeners()
-        self.hass.async_create_task(self.async_request_refresh(), eager_start=True)
+        if self.config_entry is not None:
+            # Cancelled with the config entry, like the refreshes in __init__.
+            self.config_entry.async_create_background_task(
+                self.hass,
+                self.async_request_refresh(),
+                name=f"{DOMAIN} grid rewards history refresh",
+            )
+        else:
+            self.hass.async_create_task(self.async_request_refresh(), eager_start=True)
