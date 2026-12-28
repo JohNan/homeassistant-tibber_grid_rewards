@@ -81,7 +81,7 @@ class SmartChargingSwitch(SwitchEntity):
                 and "isSmartChargingEnabled" in dev
             ):
                 self._attr_is_on = dev["isSmartChargingEnabled"]
-                self.async_write_ha_state()
+                self._write_state()
                 return
 
         # Check vehicleState update (userSettings)
@@ -97,7 +97,7 @@ class SmartChargingSwitch(SwitchEntity):
                     self._attr_is_on = val
                 elif isinstance(val, str):
                     self._attr_is_on = val.lower() == "true"
-                self.async_write_ha_state()
+                self._write_state()
                 return
 
         # Check vehicleState update (smartChargingStatus)
@@ -114,7 +114,16 @@ class SmartChargingSwitch(SwitchEntity):
                         "on",
                         "suspended",
                     )
-                self.async_write_ha_state()
+                self._write_state()
+
+    def _write_state(self) -> None:
+        """Write state, unless the entity is disabled and so never added.
+
+        Disabled entities still receive updates. Raising here would stop the
+        update from reaching the entities after this one.
+        """
+        if self.hass is not None:
+            self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the smart charging switch on."""
