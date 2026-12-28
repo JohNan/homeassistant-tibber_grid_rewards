@@ -43,17 +43,38 @@ BATTERY_SAVINGS_SENSORS: tuple[SensorEntityDescription, ...] = (
         name="Savings This Month",
         device_class=SensorDeviceClass.MONETARY,
     ),
-)
-
-# Additional battery-specific savings, using the existing coordinator.
-BATTERY_SAVINGS_SENSORS += tuple(
     SensorEntityDescription(
-        key=f"{period}_{kind}",
-        name=f"{label} {period_name}",
+        key="TODAY_EARNING_SAVINGS",
+        name="Smart Savings Today",
         device_class=SensorDeviceClass.MONETARY,
-    )
-    for period, period_name in (("TODAY", "Today"), ("WEEK", "This Week"), ("MONTH", "This Month"))
-    for kind, label in (("EARNING_SAVINGS", "Smart Savings"), ("GRID_REWARD_INCL_VAT", "Grid Rewards"))
+        entity_registry_enabled_default=False,
+    ),
+    SensorEntityDescription(
+        key="TODAY_GRID_REWARD_INCL_VAT",
+        name="Grid Rewards Today",
+        device_class=SensorDeviceClass.MONETARY,
+        entity_registry_enabled_default=False,
+    ),
+    SensorEntityDescription(
+        key="WEEK_EARNING_SAVINGS",
+        name="Smart Savings This Week",
+        device_class=SensorDeviceClass.MONETARY,
+    ),
+    SensorEntityDescription(
+        key="WEEK_GRID_REWARD_INCL_VAT",
+        name="Grid Rewards This Week",
+        device_class=SensorDeviceClass.MONETARY,
+    ),
+    SensorEntityDescription(
+        key="MONTH_EARNING_SAVINGS",
+        name="Smart Savings This Month",
+        device_class=SensorDeviceClass.MONETARY,
+    ),
+    SensorEntityDescription(
+        key="MONTH_GRID_REWARD_INCL_VAT",
+        name="Grid Rewards This Month",
+        device_class=SensorDeviceClass.MONETARY,
+    ),
 )
 
 BATTERY_ACTIVITY_SENSOR_DESCRIPTION = SensorEntityDescription(
@@ -107,8 +128,8 @@ GRID_REWARD_SENSORS: tuple[SensorEntityDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
     ),
     SensorEntityDescription(
-        key="all_time",
-        name="All Time",
+        key="grid_reward_all_time",
+        name="Grid Reward All Time",
         device_class=SensorDeviceClass.MONETARY,
     ),
     SensorEntityDescription(
@@ -297,7 +318,7 @@ class GridRewardSensor(SensorEntity):
             if reasons:
                 return ", ".join(reasons)
             return data.get("state", {}).get("reason")
-        if self.entity_description.key == "all_time":
+        if self.entity_description.key == "grid_reward_all_time":
             self._attr_native_unit_of_measurement = data.get("rewardCurrency")
             return data.get("rewardAllTime")
         if self.entity_description.key == "grid_reward_current_month":
