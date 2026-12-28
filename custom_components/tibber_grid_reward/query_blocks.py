@@ -199,9 +199,12 @@ class GraphQLQueryComposer:
             else f"query {self.operation_name}"
         )
 
-        fragment_lines: list[str] = [
-            block.get_query_fragment() for block in self._blocks
-        ]
+        # Blocks that read the same field (e.g. savings and value_items both
+        # read battery.aggregatedHistory) share one copy of the fragment, so
+        # the API resolves and returns it only once.
+        fragment_lines: list[str] = list(
+            dict.fromkeys(block.get_query_fragment() for block in self._blocks)
+        )
         inner_body = "\n".join(
             "      " + line if line.strip() else line
             for frag in fragment_lines

@@ -18,6 +18,9 @@ from custom_components.tibber_grid_reward.coordinator import (
 )
 from custom_components.tibber_grid_reward.hub import TibberAccountHub
 from custom_components.tibber_grid_reward.public_client import TibberPublicAPI
+from custom_components.tibber_grid_reward.vehicle_rewards import (
+    TibberVehicleRewardCoordinator,
+)
 
 
 @pytest.fixture
@@ -438,6 +441,80 @@ async def test_grid_reward_push_refreshes_batteries(hass, mock_tibber_api):
             for coordinator in coordinators.values():
                 assert coordinator.data is not None
                 assert coordinator.data.savings["TODAY"]["value"] == 12.5
+
+            assert await async_unload_entry(hass, entry)
+            mock_tibber_api.execute_query_blocks.reset_mock()
+            update_callback({})
+            await hass.async_block_till_done()
+            mock_tibber_api.execute_query_blocks.assert_not_awaited()
+        finally:
+            for coordinator in coordinators.values():
+                await coordinator.async_shutdown()
+
+
+async def test_grid_reward_push_refreshes_vehicle_rewards(hass, mock_tibber_api):
+    """A WebSocket update must refresh every vehicle's charging data."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="user@test.com_home1",
+        data={
+            "username": "user@test.com",
+            "password": "password",
+            "home_id": "home1",
+            "flex_devices": [
+                {"id": "vehicle1", "type": "vehicle"},
+                {"id": "vehicle2", "type": "vehicle"},
+            ],
+        },
+    )
+    entry.add_to_hass(hass)
+    mock_tibber_api.get_homes = AsyncMock(return_value=[{"id": "home1"}])
+    mock_tibber_api.execute_query_blocks = AsyncMock(
+        return_value={"vehicle_charging": {"summary": {"gridRewards": 0.51}}}
+    )
+
+    with (
+        patch(
+            "custom_components.tibber_grid_reward.TibberAPI",
+            return_value=mock_tibber_api,
+        ),
+        patch(
+            "custom_components.tibber_grid_reward.DailyRewardTracker.async_setup",
+            AsyncMock(),
+        ),
+        patch(
+            "custom_components.tibber_grid_reward.RewardSessionTracker.async_load",
+            AsyncMock(),
+        ),
+        patch(
+            "homeassistant.config_entries.ConfigEntries.async_forward_entry_setups",
+            AsyncMock(),
+        ),
+        patch(
+            "homeassistant.config_entries.ConfigEntries.async_unload_platforms",
+            AsyncMock(return_value=True),
+        ),
+    ):
+        assert await async_setup_entry(hass, entry)
+        entry_data = hass.data[DOMAIN][entry.entry_id]
+        update_callback = entry_data["hub"]._home_callbacks[entry.entry_id]
+        coordinators = entry_data["vehicle_reward_coordinators"]
+        for vehicle_id in ("vehicle1", "vehicle2"):
+            today = MagicMock()
+            today.update.return_value = False
+            today.snapshot.return_value = {"date": None, "total": 0}
+            coordinators[vehicle_id] = TibberVehicleRewardCoordinator(
+                hass, mock_tibber_api, "home1", vehicle_id, today, config_entry=entry
+            )
+
+        try:
+            update_callback({})
+            await hass.async_block_till_done()
+
+            for coordinator in coordinators.values():
+                assert coordinator.data is not None
+                charging = coordinator.data.get("vehicle_charging")
+                assert charging["summary"]["gridRewards"] == 0.51
 
             assert await async_unload_entry(hass, entry)
             mock_tibber_api.execute_query_blocks.reset_mock()

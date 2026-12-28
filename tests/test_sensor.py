@@ -508,12 +508,14 @@ async def test_vehicle_battery_sensor_manager_offline_adds_nothing(mock_api):
     async_add_entities.assert_not_called()
 
 
+@patch("custom_components.tibber_grid_reward.sensor.async_track_time_change")
 @patch("custom_components.tibber_grid_reward.vehicle_rewards.Store")
 async def test_vehicle_battery_sensor_setup(
-    mock_store_cls, mock_api, mock_hass, mock_config_entry
+    mock_store_cls, mock_track_time, mock_api, mock_hass, mock_config_entry
 ):
     """Test setup of VehicleBatterySensor in async_setup_entry."""
     mock_store_cls.return_value.async_load = AsyncMock(return_value=None)
+    mock_store_cls.return_value.async_save = AsyncMock()
     mock_api.execute_query_blocks = AsyncMock(
         return_value={
             "vehicle_charging": {
@@ -552,6 +554,16 @@ async def test_vehicle_battery_sensor_setup(
     ]
     assert reward_sensors[1].name == "My Car Grid Rewards Today"
     assert reward_sensors[1].native_unit_of_measurement == "EUR"
+    # Today's total is reset at local midnight, and the listener is removed
+    # when the config entry unloads.
+    coordinator = mock_hass.data[DOMAIN][mock_config_entry.entry_id][
+        "vehicle_reward_coordinators"
+    ]["vehicle1"]
+    mock_track_time.assert_called_once_with(
+        mock_hass, coordinator.async_handle_midnight, hour=0, minute=0, second=0
+    )
+    mock_config_entry.async_on_unload.assert_any_call(mock_track_time.return_value)
+    assert "periods" in reward_sensors[0]._unrecorded_attributes
     assert reward_sensors[0].name == "My Car Grid Rewards Last Session"
     assert reward_sensors[0].native_unit_of_measurement == "EUR"
     assert reward_sensors[0].native_value == 0
@@ -778,7 +790,9 @@ async def test_battery_coordinator_update_failure(mock_hass, mock_api):
     mock_api.execute_query_blocks = AsyncMock(
         side_effect=RuntimeError("Unexpected crash")
     )
-    with pytest.raises(UpdateFailed, match="Unexpected error updating battery data"):
+    with pytest.raises(
+        UpdateFailed, match="Unexpected error updating Tibber Battery battery1"
+    ):
         await coordinator._async_update_data()
 
 

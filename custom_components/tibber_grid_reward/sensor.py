@@ -12,6 +12,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import PERCENTAGE, UnitOfEnergy
 from homeassistant.core import callback
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
@@ -286,6 +287,15 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                     config_entry=config_entry,
                 )
                 reward_coordinators[vehicle_id] = reward_coordinator
+                config_entry.async_on_unload(
+                    async_track_time_change(
+                        hass,
+                        reward_coordinator.async_handle_midnight,
+                        hour=0,
+                        minute=0,
+                        second=0,
+                    )
+                )
                 # Not a first refresh: a vehicle whose charging data cannot be
                 # read must not keep the rest of the integration from loading.
                 await reward_coordinator.async_refresh()
@@ -527,6 +537,9 @@ class VehicleGridRewardSensor(
     This is the only vehicle Grid Rewards figure Tibber reports. The charging
     periods of the session are exposed as attributes.
     """
+
+    # A long session has many periods; keep them out of the recorder.
+    _unrecorded_attributes = frozenset({"periods"})
 
     def __init__(
         self,

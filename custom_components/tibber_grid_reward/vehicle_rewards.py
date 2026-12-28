@@ -14,9 +14,10 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 from .client import TibberAPI
 from .coordinator import TibberBlockData, TibberQueryDataCoordinator
@@ -28,7 +29,6 @@ from .query_blocks import (
 
 STORAGE_VERSION = 1
 STORAGE_KEY_PREFIX = "tibber_grid_reward_vehicle_today"
-SAVE_DELAY_SECONDS = 10
 
 
 class VehicleChargingBlock(GraphQLQueryBlock):
@@ -83,33 +83,42 @@ def create_vehicle_charging_composer() -> GraphQLQueryComposer:
     )
 
 
+def _periods(charging: dict[str, Any]):
+    """Yield the charging periods of a snapshot, skipping malformed entries."""
+    for day in charging.get("days") or []:
+        if not isinstance(day, dict):
+            continue
+        for period in day.get("periods") or []:
+            if isinstance(period, dict):
+                yield period
+
+
 def _session_key(charging: dict[str, Any]) -> str | None:
     """Identify a charging session by its start time."""
-    if charging.get("sessionStartedAt"):
-        return str(charging["sessionStartedAt"])
-    for day in charging.get("days") or []:
-        for period in (day or {}).get("periods") or []:
-            if (period or {}).get("startAt"):
-                return str(period["startAt"])
+    started = charging.get("sessionStartedAt")
+    if isinstance(started, str) and started:
+        return started
+    for period in _periods(charging):
+        start_at = period.get("startAt")
+        if isinstance(start_at, str) and start_at:
+            return start_at
     return None
 
 
 def rewards_started_on(charging: dict[str, Any], day: date) -> float:
     """Sum the Grid Rewards of the periods that started on a local day."""
     total = 0.0
-    for charging_day in charging.get("days") or []:
-        if not isinstance(charging_day, dict):
+    for period in _periods(charging):
+        start_at = period.get("startAt")
+        if period.get("gridReward") is None or not isinstance(start_at, str):
             continue
-        for period in charging_day.get("periods") or []:
-            if not isinstance(period, dict) or period.get("gridReward") is None:
-                continue
-            started = dt_util.parse_datetime(period.get("startAt") or "")
-            if started is None or dt_util.as_local(started).date() != day:
-                continue
-            try:
-                total += float(period["gridReward"])
-            except (TypeError, ValueError):
-                continue
+        started = dt_util.parse_datetime(start_at)
+        if started is None or dt_util.as_local(started).date() != day:
+            continue
+        try:
+            total += float(period["gridReward"])
+        except (TypeError, ValueError):
+            continue
     return round(total, 6)
 
 
@@ -123,7 +132,7 @@ class VehicleTodayRewards:
 
     def __init__(self, hass: HomeAssistant, vehicle_id: str) -> None:
         self._store: Store = Store(
-            hass, STORAGE_VERSION, f"{STORAGE_KEY_PREFIX}_{vehicle_id}"
+            hass, STORAGE_VERSION, f"{STORAGE_KEY_PREFIX}_{slugify(vehicle_id)}"
         )
         self._date: str | None = None
         self._sessions: dict[str, float] = {}
@@ -151,8 +160,19 @@ class VehicleTodayRewards:
             "currency": self.currency,
         }
 
+    async def async_save(self) -> None:
+        """Write today's amounts to storage.
+
+        Saved directly rather than delayed: changes are infrequent, and a
+        pending delayed write would not be flushed on a config entry reload.
+        """
+        await self._store.async_save(self._data_to_save())
+
     def update(self, charging: dict[str, Any] | None) -> bool:
-        """Record a charging snapshot; return whether anything changed."""
+        """Record a charging snapshot; return whether anything changed.
+
+        The caller saves the result with async_save when this returns True.
+        """
         today = dt_util.now().date()
         changed = False
         if self._date != today.isoformat():
@@ -166,12 +186,14 @@ class VehicleTodayRewards:
         session = _session_key(charging) if charging else None
         if session:
             amount = rewards_started_on(charging, today)
-            if amount and self._sessions.get(session) != amount:
-                self._sessions[session] = amount
+            if amount:
+                if self._sessions.get(session) != amount:
+                    self._sessions[session] = amount
+                    changed = True
+            elif session in self._sessions:
+                # Revised or cancelled down to nothing for today.
+                del self._sessions[session]
                 changed = True
-
-        if changed:
-            self._store.async_delay_save(self._data_to_save, SAVE_DELAY_SECONDS)
         return changed
 
     @property
@@ -180,6 +202,10 @@ class VehicleTodayRewards:
         if self._date != dt_util.now().date().isoformat():
             return 0.0
         return round(sum(self._sessions.values()), 4)
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return the day and total, to include in the coordinator data."""
+        return {"date": self._date, "total": self.total}
 
 
 class TibberVehicleRewardCoordinator(TibberQueryDataCoordinator):
@@ -205,11 +231,22 @@ class TibberVehicleRewardCoordinator(TibberQueryDataCoordinator):
             config_entry=config_entry,
         )
         self.today = today
-        # Today's total depends on the date as well as on the data: notify the
-        # sensors after every poll so it returns to 0 after midnight.
-        self.always_update = True
 
     async def _async_update_data(self) -> TibberBlockData:
         data = await super()._async_update_data()
-        self.today.update(data.get("vehicle_charging"))
-        return data
+        if self.today.update(data.get("vehicle_charging")):
+            await self.today.async_save()
+        # Part of the data, so that with always_update=False the sensors are
+        # still updated when only today's total changes.
+        return TibberBlockData(data, vehicle_today=self.today.snapshot())
+
+    @callback
+    def async_handle_midnight(self, now: datetime) -> None:
+        """Reset today's total at local midnight, without waiting for a poll."""
+        if not self.today.update(None):
+            return
+        self.hass.async_create_task(self.today.async_save(), eager_start=True)
+        if self.data is not None:
+            self.async_set_updated_data(
+                TibberBlockData(self.data, vehicle_today=self.today.snapshot())
+            )

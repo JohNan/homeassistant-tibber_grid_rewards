@@ -68,7 +68,7 @@ class BatterySavingsBlock(GraphQLQueryBlock):
         return savings
 
 
-class BatteryValueItemsBlock(GraphQLQueryBlock):
+class BatteryValueItemsBlock(BatterySavingsBlock):
     """Telemetry block for every battery value item per period and kind.
 
     Tibber reports, per aggregation period (TODAY, WEEK, MONTH), the value the
@@ -76,29 +76,14 @@ class BatteryValueItemsBlock(GraphQLQueryBlock):
     self-consumption) and GRID_REWARD_INCL_VAT (Grid Rewards). The savings
     block only keeps TOTAL; this one keeps them all.
 
-    The field is aliased so it can share a query with BatterySavingsBlock
-    without relying on GraphQL field merging.
+    It reads the same field as BatterySavingsBlock with the same fragment, which
+    the composer includes only once when both blocks are used.
     """
 
     name = "value_items"
-    root_field = "me.home"
-
-    def get_query_fragment(self) -> str:
-        return """batteryValueItems: battery(id: $deviceId) {
-  aggregatedHistory {
-    periods {
-      key
-      batteryValueItems {
-        value
-        unit
-        kind
-      }
-    }
-  }
-}"""
 
     def parse_response(self, root_data: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        battery_data = root_data.get("batteryValueItems") or {}
+        battery_data = root_data.get("battery") or {}
         periods = (battery_data.get("aggregatedHistory") or {}).get("periods") or []
         value_items: dict[str, dict[str, Any]] = {}
         for period in periods:

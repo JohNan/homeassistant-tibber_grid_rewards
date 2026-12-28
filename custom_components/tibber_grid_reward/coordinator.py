@@ -184,9 +184,7 @@ class TibberQueryDataCoordinator(DataUpdateCoordinator[TibberBlockData]):
         except (TibberConnectionError, TibberException) as err:
             raise UpdateFailed(f"Error communicating with Tibber API: {err}") from err
         except Exception as err:
-            raise UpdateFailed(
-                f"Unexpected error updating battery data: {err}"
-            ) from err
+            raise UpdateFailed(f"Unexpected error updating {self.name}: {err}") from err
 
 
 # Backward compatibility alias
