@@ -66,6 +66,7 @@ async def test_grid_reward_sensors(mock_api, entry_id, description):
             "reason": "delivering",
         },
         "rewardCurrentMonth": 100,
+        "rewardAllTime": 123.45,
         "rewardCurrency": "EUR",
     }
     sensor.update_data(data)
@@ -78,8 +79,19 @@ async def test_grid_reward_sensors(mock_api, entry_id, description):
     elif description.key == "grid_reward_current_month":
         assert state == 100
         assert sensor.native_unit_of_measurement == "EUR"
+    elif description.key == "grid_reward_all_time":
+        assert sensor.name == "Grid Reward All Time"
+        assert sensor.unique_id == f"{entry_id}_grid_reward_all_time"
+        assert state == 123.45
+        assert sensor.native_value == 123.45
+        assert sensor.native_unit_of_measurement == "EUR"
 
     sensor.async_write_ha_state.assert_called_once()
+
+    if description.key == "grid_reward_all_time":
+        sensor.update_data({"rewardAllTime": 0, "rewardCurrency": "SEK"})
+        assert sensor.native_value == 0
+        assert sensor.native_unit_of_measurement == "SEK"
 
 
 async def test_grid_reward_current_day_sensor(mock_api, entry_id):
@@ -677,6 +689,41 @@ async def test_battery_coordinator_and_sensors(mock_api, entry_id):
     assert empty_attrs["forecast"] == []
 
 
+@pytest.mark.parametrize(
+    ("key", "name", "enabled", "value"),
+    [
+        ("TODAY_EARNING_SAVINGS", "Smart Savings Today", False, 0.0),
+        ("TODAY_GRID_REWARD_INCL_VAT", "Grid Rewards Today", False, 2.5),
+        ("WEEK_EARNING_SAVINGS", "Smart Savings This Week", True, 0.0),
+        ("WEEK_GRID_REWARD_INCL_VAT", "Grid Rewards This Week", True, 12.5),
+        ("MONTH_EARNING_SAVINGS", "Smart Savings This Month", True, -5.0),
+        ("MONTH_GRID_REWARD_INCL_VAT", "Grid Rewards This Month", True, 25.0),
+    ],
+)
+async def test_battery_savings_breakdown_sensors(entry_id, key, name, enabled, value):
+    """Test all six breakdown sensors, including missing and zero values."""
+    description = next(d for d in BATTERY_SAVINGS_SENSORS if d.key == key)
+    assert description.entity_registry_enabled_default is enabled
+
+    coordinator = MagicMock()
+    coordinator.data = TibberBatteryData(savings={}, activity=[], planned=[])
+    device = {"id": "battery1", "name": "My Battery"}
+    sensor = BatterySavingsSensor(coordinator, entry_id, device, description)
+
+    assert sensor.name == f"My Battery {name}"
+    assert sensor.unique_id == f"battery1_savings_{key.lower()}"
+    assert sensor.native_value is None
+    assert sensor.native_unit_of_measurement is None
+
+    coordinator.data = TibberBatteryData(
+        savings={key: {"value": value, "unit": "SEK"}},
+        activity=[],
+        planned=[],
+    )
+    assert sensor.native_value == value
+    assert sensor.native_unit_of_measurement == "SEK"
+
+
 async def test_battery_sensor_setup_in_async_setup_entry(
     mock_api, mock_hass, mock_config_entry
 ):
@@ -710,9 +757,12 @@ async def test_battery_sensor_setup_in_async_setup_entry(
     async_add_entities.assert_called_once()
     added = async_add_entities.call_args[0][0]
 
-    # Verify entities: 3 savings, 1 activity, 1 planned, 3 flex sensors
+    # Verify entities: one per savings description, plus activity, planned and flex.
     battery_savings = [e for e in added if isinstance(e, BatterySavingsSensor)]
-    assert len(battery_savings) == 3
+    assert len(battery_savings) == len(BATTERY_SAVINGS_SENSORS)
+    assert {e.entity_description.key for e in battery_savings} == {
+        description.key for description in BATTERY_SAVINGS_SENSORS
+    }
     assert any(isinstance(e, BatteryActivitySensor) for e in added)
     assert any(isinstance(e, BatteryPlannedActivitySensor) for e in added)
     flex_sensors = [e for e in added if isinstance(e, FlexDeviceSensor)]

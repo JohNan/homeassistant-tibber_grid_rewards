@@ -62,9 +62,13 @@ class BatterySavingsBlock(GraphQLQueryBlock):
             if not key:
                 continue
             for item in period.get("batteryValueItems") or []:
-                if isinstance(item, dict) and item.get("kind") == "TOTAL":
-                    savings[key] = item
-                    break
+                if not isinstance(item, dict):
+                    continue
+                kind = item.get("kind")
+                if kind == "TOTAL":
+                    savings.setdefault(key, item)
+                elif kind in ("EARNING_SAVINGS", "GRID_REWARD_INCL_VAT"):
+                    savings.setdefault(f"{key}_{kind}", item)
         return savings
 
 

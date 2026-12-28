@@ -508,6 +508,55 @@ def test_query_composer_variable_normalization():
     assert "$prefixed" not in variables
 
 
+def test_battery_savings_breakdown_parse():
+    """Preserve totals, signed smart savings and Grid Rewards independently."""
+    today_total = {"kind": "TOTAL", "value": 0.0, "unit": "SEK"}
+    week_total = {"kind": "TOTAL", "value": 10.0, "unit": "SEK"}
+    week_smart = {"kind": "EARNING_SAVINGS", "value": 0.0, "unit": "SEK"}
+    week_reward = {"kind": "GRID_REWARD_INCL_VAT", "value": 10.0, "unit": "SEK"}
+    month_total = {"kind": "TOTAL", "value": 20.0, "unit": "SEK"}
+    month_smart = {"kind": "EARNING_SAVINGS", "value": -5.0, "unit": "SEK"}
+    month_reward = {"kind": "GRID_REWARD_INCL_VAT", "value": 25.0, "unit": "SEK"}
+    unknown = {"kind": "OTHER", "value": 99.0, "unit": "SEK"}
+
+    response = {
+        "battery": {
+            "aggregatedHistory": {
+                "periods": [
+                    {"key": "TODAY", "batteryValueItems": [today_total]},
+                    {
+                        "key": "WEEK",
+                        "batteryValueItems": [
+                            week_total,
+                            week_smart,
+                            week_reward,
+                            unknown,
+                            None,
+                        ],
+                    },
+                    {
+                        "key": "MONTH",
+                        "batteryValueItems": [month_smart, month_reward, month_total],
+                    },
+                ]
+            }
+        }
+    }
+
+    assert BatterySavingsBlock().parse_response(response) == {
+        "TODAY": today_total,
+        "WEEK": week_total,
+        "WEEK_EARNING_SAVINGS": week_smart,
+        "WEEK_GRID_REWARD_INCL_VAT": week_reward,
+        "MONTH": month_total,
+        "MONTH_EARNING_SAVINGS": month_smart,
+        "MONTH_GRID_REWARD_INCL_VAT": month_reward,
+    }
+
+    response["battery"]["aggregatedHistory"]["periods"][0]["batteryValueItems"] = []
+    assert "TODAY" not in BatterySavingsBlock().parse_response(response)
+
+
 def test_battery_blocks_malformed_items():
     """Test that malformed items with null keys or times are cleanly ignored."""
     savings_block = BatterySavingsBlock()
