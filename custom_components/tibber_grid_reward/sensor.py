@@ -259,8 +259,6 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                 battery_id,
                 config_entry=config_entry,
             )
-            if coordinator.data is None:
-                await coordinator.async_config_entry_first_refresh()
 
             sensors.extend(
                 BatterySavingsSensor(

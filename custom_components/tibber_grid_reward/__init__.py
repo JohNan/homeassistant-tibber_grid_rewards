@@ -10,6 +10,7 @@ from homeassistant.helpers.httpx_client import get_async_client
 
 from .client import TibberAPI, TibberAuthError
 from .const import DOMAIN
+from .coordinator import get_or_create_battery_coordinator
 from .daily_tracker import DailyRewardTracker
 from .hub import TibberAccountHub
 from .public_client import TibberPublicAPI
@@ -123,6 +124,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         "daily_tracker": daily_tracker,
         "session_tracker": session_tracker,
     }
+    entry_data = hass.data[DOMAIN][entry.entry_id]
+
+    # Platforms are set up concurrently and share each battery's coordinator,
+    # so its first refresh runs once here instead of racing in every platform.
+    # A failure raises ConfigEntryNotReady and HA retries the whole entry.
+    try:
+        for device in entry.data["flex_devices"]:
+            if device.get("type") == "battery":
+                coordinator = get_or_create_battery_coordinator(
+                    hass,
+                    entry_data,
+                    api,
+                    entry.data["home_id"],
+                    device["id"],
+                    config_entry=entry,
+                )
+                await coordinator.async_config_entry_first_refresh()
+    except Exception:
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        raise
 
     @callback
     def update_grid_reward_sensors(data):

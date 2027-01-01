@@ -341,12 +341,9 @@ class TibberAPI:
                 raise TibberException(
                     f"Failed to set smart control for battery {battery_id}: {errors}"
                 )
-            mode = (
-                (((res_json.get("data") or {}).get("me") or {}).get("home") or {})
-                .get("battery", {})
-                .get("setSmartControl", {})
-                .get("currentOperationMode")
-            )
+            home = ((res_json.get("data") or {}).get("me") or {}).get("home") or {}
+            smart_control = (home.get("battery") or {}).get("setSmartControl") or {}
+            mode = smart_control.get("currentOperationMode")
             _LOGGER.debug("Smart control updated, operation mode is now %s", mode)
             return mode
         except httpx.HTTPStatusError as e:

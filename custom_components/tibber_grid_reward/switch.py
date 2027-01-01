@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
 from .coordinator import (
+    TibberBlockData,
     TibberQueryDataCoordinator,
     get_or_create_battery_coordinator,
 )
@@ -37,7 +38,7 @@ async def async_setup_entry(
 
     entities = []
     for device in flex_devices:
-        if device["type"] == "vehicle":
+        if device.get("type") == "vehicle":
             vehicle_id = device["id"]
             entity = SmartChargingSwitch(
                 api,
@@ -48,7 +49,8 @@ async def async_setup_entry(
             entities.append(entity)
             entry_data["grid_reward_devices"].append(entity)
             entry_data["vehicle_devices"][vehicle_id].append(entity)
-        elif device["type"] == "battery":
+        elif device.get("type") == "battery":
+            # __init__ has already run the coordinator's first refresh.
             coordinator = get_or_create_battery_coordinator(
                 hass,
                 entry_data,
@@ -57,8 +59,6 @@ async def async_setup_entry(
                 device["id"],
                 config_entry=config_entry,
             )
-            if coordinator.data is None:
-                await coordinator.async_config_entry_first_refresh()
             entities.append(
                 BatterySmartControlSwitch(
                     api,
@@ -206,9 +206,6 @@ class BatterySmartControlSwitch(
         self._attr_name = f"{self._device_name} Smart Control"
         self._attr_unique_id = f"{self._device_id}_smart_control_switch"
         self._attr_icon = "mdi:home-battery"
-        # Set straight after a mutation and cleared by the next poll, so the
-        # toggle does not snap back while Tibber catches up.
-        self._pending_mode: str | None = None
 
     @property
     def device_info(self):
@@ -219,39 +216,49 @@ class BatterySmartControlSwitch(
             "manufacturer": "Tibber",
         }
 
-    def _reported_mode(self) -> str | None:
-        """Return the operation mode from the latest poll."""
+    def _operation_mode(self) -> dict[str, Any]:
+        """Return the operation_mode block of the coordinator's data."""
         data = self.coordinator.data
         if not data:
-            return None
-        return (data.get("operation_mode") or {}).get("current")
+            return {}
+        return data.get("operation_mode") or {}
 
     @property
     def is_on(self) -> bool | None:
         """Return whether Tibber is currently steering the battery."""
-        mode = self._pending_mode or self._reported_mode()
+        mode = self._operation_mode().get("current")
         if mode is None:
             return None
         return mode == SMART_CONTROL_MODE
 
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        """Let a fresh poll supersede the value set by a mutation."""
-        self._pending_mode = None
-        super()._handle_coordinator_update()
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose Tibber's operation mode and the modes the battery supports."""
+        operation_mode = self._operation_mode()
+        return {
+            "operation_mode": operation_mode.get("current"),
+            "supported_operation_modes": operation_mode.get("supported", []),
+        }
 
     async def _async_set_smart_control(self, enabled: bool) -> None:
-        """Send the mutation and adopt the mode Tibber reports back."""
+        """Send the mutation and push the confirmed mode into the coordinator.
+
+        The mode goes into the shared data rather than into the entity, so it
+        shows at once and the next poll, compared against it, either confirms
+        it or corrects it.
+        """
         mode = await self._api.set_battery_smart_control(
             home_id=self._home_id,
             battery_id=self._device_id,
             enabled=enabled,
         )
-        self._pending_mode = mode or (
-            SMART_CONTROL_MODE if enabled else MANUAL_CONTROL_MODE
+        mode = mode or (SMART_CONTROL_MODE if enabled else MANUAL_CONTROL_MODE)
+        self.coordinator.async_set_updated_data(
+            TibberBlockData(
+                self.coordinator.data,
+                operation_mode={**self._operation_mode(), "current": mode},
+            )
         )
-        self.async_write_ha_state()
-        await self.coordinator.async_request_refresh()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Hand control of the battery to Tibber."""

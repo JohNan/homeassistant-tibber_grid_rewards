@@ -1357,3 +1357,27 @@ async def test_set_battery_smart_control_raises_on_graphql_error(client: TibberA
         pytest.raises(TibberException),
     ):
         await client.set_battery_smart_control("home1", "battery1", False)
+
+
+@pytest.mark.parametrize(
+    "home",
+    [
+        {"battery": None},
+        {"battery": {"setSmartControl": None}},
+        {"battery": {"setSmartControl": {"currentOperationMode": None}}},
+    ],
+)
+async def test_set_battery_smart_control_null_response(client: TibberAPI, home):
+    """A null battery or setSmartControl gives None instead of an error."""
+    mock_token_response = MagicMock(spec=httpx.Response)
+    mock_token_response.status_code = 200
+    mock_token_response.json.return_value = {"token": "test_token"}
+
+    mock_mutation_response = MagicMock(spec=httpx.Response)
+    mock_mutation_response.status_code = 200
+    mock_mutation_response.json.return_value = {"data": {"me": {"home": home}}}
+
+    client._client.post.side_effect = [mock_token_response, mock_mutation_response]
+
+    with patch("jwt.decode", return_value={"exp": 9999999999}):
+        assert await client.set_battery_smart_control("home1", "battery1", True) is None
