@@ -144,6 +144,7 @@ class TibberAPI:
                 BatteryPlannedBlock,
                 BatteryQueryComposer,
                 BatterySavingsBlock,
+                BatteryValueItemsBlock,
             )
 
             composer = BatteryQueryComposer(
@@ -151,6 +152,7 @@ class TibberAPI:
                     BatterySavingsBlock(),
                     BatteryActivityBlock(hours_back=activity_hours_back),
                     BatteryPlannedBlock(days_ahead=days_ahead),
+                    BatteryValueItemsBlock(),
                 ]
             )
 

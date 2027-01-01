@@ -1,6 +1,7 @@
 """Platform for sensor integration."""
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -11,6 +12,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import PERCENTAGE, UnitOfEnergy
 from homeassistant.core import callback
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
@@ -19,7 +21,12 @@ from .coordinator import (
     TibberBatteryDataCoordinator,
     get_or_create_battery_coordinator,
 )
+from .grid_rewards_history import (
+    TibberGridRewardsHistoryCoordinator,
+    total_for_period,
+)
 from .public_client import TibberPublicAPI
+from .vehicle_rewards import TibberVehicleRewardCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,6 +53,65 @@ BATTERY_SAVINGS_SENSORS: tuple[SensorEntityDescription, ...] = (
         name="Savings This Month",
         device_class=SensorDeviceClass.MONETARY,
     ),
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatteryValueItemSensorEntityDescription(SensorEntityDescription):
+    """Describes a battery value item sensor: one kind for one period."""
+
+    period: str
+    kind: str
+
+
+_PERIOD_NAMES = {"TODAY": "Today", "WEEK": "This Week", "MONTH": "This Month"}
+
+BATTERY_VALUE_ITEM_SENSORS: tuple[BatteryValueItemSensorEntityDescription, ...] = tuple(
+    BatteryValueItemSensorEntityDescription(
+        key=f"{kind.lower()}_{period.lower()}",
+        name=f"{label} {_PERIOD_NAMES[period]}",
+        device_class=SensorDeviceClass.MONETARY,
+        icon=icon,
+        period=period,
+        kind=kind,
+    )
+    for kind, label, icon in (("EARNING_SAVINGS", "Earning Savings", "mdi:cash-plus"),)
+    for period in ("TODAY", "WEEK", "MONTH")
+)
+
+
+VEHICLE_GRID_REWARD_SENSOR_DESCRIPTION = SensorEntityDescription(
+    key="grid_rewards_last_session",
+    name="Grid Rewards Last Session",
+    device_class=SensorDeviceClass.MONETARY,
+    icon="mdi:transmission-tower",
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class GridRewardsHistorySensorEntityDescription(SensorEntityDescription):
+    """Describes a home Grid Rewards sensor for one kind of device and period."""
+
+    kind: str
+    period: str
+
+
+GRID_REWARDS_HISTORY_SENSORS: tuple[GridRewardsHistorySensorEntityDescription, ...] = (
+    tuple(
+        GridRewardsHistorySensorEntityDescription(
+            key=f"{kind}_grid_rewards_{period.lower()}",
+            name=f"{label} Grid Rewards {_PERIOD_NAMES[period]}",
+            device_class=SensorDeviceClass.MONETARY,
+            icon=icon,
+            kind=kind,
+            period=period,
+        )
+        for kind, label, icon in (
+            ("battery", "Battery", "mdi:home-battery"),
+            ("vehicle", "Vehicle", "mdi:car-electric"),
+        )
+        for period in ("TODAY", "WEEK", "MONTH")
+    )
 )
 
 BATTERY_ACTIVITY_SENSOR_DESCRIPTION = SensorEntityDescription(
@@ -202,6 +268,12 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                 )
                 for description in BATTERY_SAVINGS_SENSORS
             )
+            sensors.extend(
+                BatteryValueItemSensor(
+                    coordinator, config_entry.entry_id, device, description
+                )
+                for description in BATTERY_VALUE_ITEM_SENSORS
+            )
             sensors.append(
                 BatteryActivitySensor(
                     coordinator,
@@ -220,6 +292,32 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
             )
         if device.get("type") == "vehicle":
             vehicle_id = device["id"]
+            reward_coordinators = entry_data.setdefault(
+                "vehicle_reward_coordinators", {}
+            )
+            if vehicle_id not in reward_coordinators:
+                reward_coordinator = TibberVehicleRewardCoordinator(
+                    hass,
+                    api,
+                    config_entry.data["home_id"],
+                    vehicle_id,
+                    config_entry=config_entry,
+                )
+                reward_coordinators[vehicle_id] = reward_coordinator
+                # Not a first refresh: a vehicle whose charging data cannot be
+                # read must not keep the rest of the integration from loading.
+                await reward_coordinator.async_refresh()
+            else:
+                reward_coordinator = reward_coordinators[vehicle_id]
+
+            sensors.append(
+                VehicleGridRewardSensor(
+                    reward_coordinator,
+                    config_entry.entry_id,
+                    device,
+                    VEHICLE_GRID_REWARD_SENSOR_DESCRIPTION,
+                )
+            )
             if (
                 "vehicle_devices" in entry_data
                 and vehicle_id in entry_data["vehicle_devices"]
@@ -233,6 +331,39 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
                     async_add_entities,
                 )
                 vehicle_devices.append(manager)
+
+    # Daily Grid Rewards by kind of device, for the kinds this home has.
+    device_kinds = {device.get("type") for device in flex_devices}
+    history_descriptions = [
+        description
+        for description in GRID_REWARDS_HISTORY_SENSORS
+        if description.kind in device_kinds
+    ]
+    if history_descriptions:
+        history_coordinator = entry_data.get("grid_rewards_history_coordinator")
+        if history_coordinator is None:
+            history_coordinator = TibberGridRewardsHistoryCoordinator(
+                hass, api, config_entry.data["home_id"], config_entry=config_entry
+            )
+            entry_data["grid_rewards_history_coordinator"] = history_coordinator
+            config_entry.async_on_unload(
+                async_track_time_change(
+                    hass,
+                    history_coordinator.async_handle_midnight,
+                    hour=0,
+                    minute=0,
+                    second=0,
+                )
+            )
+            # Not a first refresh: missing history must not keep the rest of
+            # the integration from loading.
+            await history_coordinator.async_refresh()
+        sensors.extend(
+            GridRewardsHistorySensor(
+                history_coordinator, config_entry.entry_id, description
+            )
+            for description in history_descriptions
+        )
 
     hass.data[DOMAIN][config_entry.entry_id]["grid_reward_devices"].extend(
         grid_reward_sensors
@@ -379,6 +510,181 @@ class BatterySavingsSensor(
         if not item:
             return None
         return item.get("unit")
+
+
+class BatteryValueItemSensor(
+    CoordinatorEntity[TibberBatteryDataCoordinator], SensorEntity
+):
+    """One kind of battery value (earning savings) for one period."""
+
+    entity_description: BatteryValueItemSensorEntityDescription
+
+    def __init__(
+        self,
+        coordinator: TibberBatteryDataCoordinator,
+        entry_id: str,
+        device: dict[str, Any],
+        description: BatteryValueItemSensorEntityDescription,
+    ) -> None:
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._entry_id = entry_id
+        self._device_id = device["id"]
+        self._device_name = device.get("name", self._device_id)
+        self._attr_unique_id = f"{self._device_id}_{description.key}"
+        self._attr_name = f"{self._device_name} {description.name}"
+
+    @property
+    def device_info(self):
+        return {
+            "identifiers": {(DOMAIN, self._device_id)},
+            "name": self._device_name,
+            "manufacturer": "Tibber",
+        }
+
+    def _get_item(self) -> dict[str, Any] | None:
+        if not self.coordinator.data:
+            return None
+        value_items = self.coordinator.data.get("value_items") or {}
+        period = value_items.get(self.entity_description.period) or {}
+        return period.get(self.entity_description.kind)
+
+    @property
+    def native_value(self):
+        """Return the value for this kind and period."""
+        item = self._get_item()
+        return item.get("value") if item else None
+
+    @property
+    def native_unit_of_measurement(self):
+        """Return currency unit."""
+        item = self._get_item()
+        return item.get("unit") if item else None
+
+
+class VehicleGridRewardSensor(
+    CoordinatorEntity[TibberVehicleRewardCoordinator], SensorEntity
+):
+    """Grid Rewards of a vehicle's current or last charging session.
+
+    The only Grid Rewards figure Tibber reports per vehicle; daily totals of
+    all vehicles together are on the home device. The charging periods of the
+    session are exposed as attributes.
+    """
+
+    # A long session has many periods; keep them out of the recorder.
+    _unrecorded_attributes = frozenset({"periods"})
+
+    def __init__(
+        self,
+        coordinator: TibberVehicleRewardCoordinator,
+        entry_id: str,
+        device: dict[str, Any],
+        description: SensorEntityDescription,
+    ) -> None:
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._entry_id = entry_id
+        self._device_id = device["id"]
+        self._device_name = device.get("name", self._device_id)
+        self._attr_unique_id = f"{self._device_id}_{description.key}"
+        self._attr_name = f"{self._device_name} {description.name}"
+
+    @property
+    def device_info(self):
+        return {
+            "identifiers": {(DOMAIN, self._device_id)},
+            "name": self._device_name,
+            "manufacturer": "Tibber",
+        }
+
+    def _charging(self) -> dict[str, Any]:
+        if not self.coordinator.data:
+            return {}
+        return self.coordinator.data.get("vehicle_charging") or {}
+
+    @property
+    def native_value(self):
+        """Return the session's Grid Rewards as reported by Tibber."""
+        return (self._charging().get("summary") or {}).get("gridRewards")
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """Return currency unit."""
+        return self._charging().get("currency")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose the session start and its charging periods."""
+        charging = self._charging()
+        periods = [
+            {
+                "start": period.get("startAt"),
+                "end": period.get("stopAt"),
+                "type": period.get("type"),
+                "grid_reward": period.get("gridReward"),
+            }
+            for day in charging.get("days") or []
+            if isinstance(day, dict)
+            for period in day.get("periods") or []
+            if isinstance(period, dict)
+        ]
+        return {
+            "session_started_at": charging.get("sessionStartedAt"),
+            "periods": periods,
+        }
+
+
+class GridRewardsHistorySensor(
+    CoordinatorEntity[TibberGridRewardsHistoryCoordinator], SensorEntity
+):
+    """Grid Rewards of all batteries or all vehicles, today, this week or month.
+
+    The daily amounts the Tibber app shows on its Grid Rewards screen, on the
+    home device: Tibber reports them per kind of device, not per device.
+    """
+
+    entity_description: GridRewardsHistorySensorEntityDescription
+
+    def __init__(
+        self,
+        coordinator: TibberGridRewardsHistoryCoordinator,
+        entry_id: str,
+        description: GridRewardsHistorySensorEntityDescription,
+    ) -> None:
+        super().__init__(coordinator)
+        self.entity_description = description
+        self._entry_id = entry_id
+        self._attr_unique_id = f"{entry_id}_{description.key}"
+        self._attr_name = description.name
+
+    @property
+    def device_info(self):
+        return {
+            "identifiers": {(DOMAIN, self._entry_id)},
+            "name": "Tibber Grid Reward",
+            "manufacturer": "Tibber",
+        }
+
+    def _history(self) -> dict[str, Any] | None:
+        if not self.coordinator.data:
+            return None
+        return self.coordinator.data.get("grid_rewards_history")
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the summed rewards for this kind of device and period."""
+        return total_for_period(
+            self._history(),
+            self.entity_description.kind,
+            self.entity_description.period,
+            dt_util.now().date(),
+        )
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """Return currency unit."""
+        return (self._history() or {}).get("currency")
 
 
 class BatteryActivitySensor(
