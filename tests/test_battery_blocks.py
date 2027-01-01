@@ -5,7 +5,9 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from custom_components.tibber_grid_reward.battery_blocks import (
+    DEFAULT_BATTERY_BLOCKS,
     BatteryDataBlock,
+    BatteryOperationModeBlock,
     BatteryPlannedBlock,
     BatteryQueryComposer,
     BatterySavingsBlock,
@@ -62,12 +64,13 @@ email"""
 def test_battery_query_composer_defaults():
     """Test BatteryQueryComposer default blocks and query generation."""
     composer = BatteryQueryComposer(operation_name="GetBatteryDetails")
-    assert len(composer.blocks) == 4
+    assert len(composer.blocks) == len(DEFAULT_BATTERY_BLOCKS)
     assert [b.name for b in composer.blocks] == [
         "savings",
         "activity",
         "planned",
         "value_items",
+        "operation_mode",
     ]
 
     now = datetime(2026, 9, 19, 12, 0, 0, tzinfo=UTC)
@@ -93,8 +96,11 @@ def test_battery_query_composer_defaults():
         in query
     )
     assert "batteryTimeline(" in query
-    # savings and value_items share one copy of the battery fragment
-    assert query.count("battery(id: $deviceId)") == 1
+    # savings and value_items share one copy of the battery fragment;
+    # operation_mode selects other fields of the same battery, which the
+    # server merges.
+    assert query.count("aggregatedHistory") == 1
+    assert query.count("battery(id: $deviceId)") == 2
 
 
 def test_battery_query_composer_add_custom_block():
@@ -102,7 +108,7 @@ def test_battery_query_composer_add_custom_block():
     composer = BatteryQueryComposer()
     composer.add_block(CustomTestBlock())
 
-    assert len(composer.blocks) == 5
+    assert len(composer.blocks) == len(DEFAULT_BATTERY_BLOCKS) + 1
     now = datetime(2026, 9, 19, 12, 0, 0, tzinfo=UTC)
     variables = composer.build_variables(now, "home_123", "bat_456")
     assert variables["customParam"] is True
@@ -659,3 +665,32 @@ def test_battery_composer_parses_shared_fragment_for_both_blocks():
     )
     assert parsed["savings"]["MONTH"]["value"] == 59.40
     assert parsed["value_items"]["MONTH"]["GRID_REWARD_INCL_VAT"]["value"] == 0.52
+
+
+def test_operation_mode_block_parses_current_and_supported():
+    block = BatteryOperationModeBlock()
+    parsed = block.parse_response(
+        {
+            "battery": {
+                "currentOperationMode": {"value": "SMART_EARNINGS"},
+                "supportedOperationModes": [
+                    {"value": "BASIC", "enabled": True},
+                    {"value": "SMART_EARNINGS", "enabled": True},
+                    {"value": "SOMETHING_ELSE", "enabled": False},
+                ],
+            }
+        }
+    )
+    assert parsed["current"] == "SMART_EARNINGS"
+    assert parsed["supported"] == ["BASIC", "SMART_EARNINGS"]
+
+
+def test_operation_mode_block_handles_missing_battery():
+    parsed = BatteryOperationModeBlock().parse_response({})
+    assert parsed == {"current": None, "supported": []}
+
+
+def test_operation_mode_block_queries_the_device():
+    fragment = BatteryOperationModeBlock().get_query_fragment()
+    assert "battery(id: $deviceId)" in fragment
+    assert "currentOperationMode" in fragment

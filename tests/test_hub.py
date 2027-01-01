@@ -884,3 +884,83 @@ async def test_setup_registers_home_after_platforms_are_loaded(hass: HomeAssista
         assert await async_setup_entry(hass, entry) is True
         assert call_order == ["platforms_setup", "register_home"]
         assert await async_unload_entry(hass, entry) is True
+
+
+def _battery_entry():
+    return MockConfigEntry(
+        domain=DOMAIN,
+        entry_id="entry_bat",
+        unique_id="user@test.com_h1",
+        data={
+            "username": "user@test.com",
+            "password": "password",
+            "home_id": "h1",
+            "flex_devices": [
+                {"id": "car1", "type": "vehicle", "name": "Car"},
+                {"id": "bat1", "type": "battery", "name": "Battery 1"},
+                {"id": "bat2", "type": "battery", "name": "Battery 2"},
+            ],
+        },
+    )
+
+
+def _setup_patches(hass, mock_tibber_api, forward):
+    return (
+        patch(
+            "custom_components.tibber_grid_reward.TibberAPI",
+            return_value=mock_tibber_api,
+        ),
+        patch(
+            "custom_components.tibber_grid_reward.DailyRewardTracker.async_setup",
+            AsyncMock(),
+        ),
+        patch(
+            "custom_components.tibber_grid_reward.RewardSessionTracker.async_load",
+            AsyncMock(),
+        ),
+        patch.object(hass.config_entries, "async_forward_entry_setups", forward),
+    )
+
+
+async def test_battery_first_refresh_runs_once_before_platforms(
+    hass, mock_tibber_api, battery_first_refresh
+):
+    """Each battery is refreshed once in setup, before any platform starts."""
+    entry = _battery_entry()
+    entry.add_to_hass(hass)
+    mock_tibber_api.get_homes = AsyncMock(return_value=[{"id": "h1"}])
+    refreshed_before_platforms = []
+
+    async def forward(config_entry, platforms):
+        refreshed_before_platforms.append(battery_first_refresh.await_count)
+
+    with contextlib.ExitStack() as stack:
+        for p in _setup_patches(hass, mock_tibber_api, AsyncMock(side_effect=forward)):
+            stack.enter_context(p)
+        assert await async_setup_entry(hass, entry)
+
+    assert refreshed_before_platforms == [2]
+    coordinators = hass.data[DOMAIN][entry.entry_id]["battery_coordinators"]
+    assert set(coordinators) == {"bat1", "bat2"}
+
+
+async def test_failed_battery_first_refresh_aborts_setup(
+    hass, mock_tibber_api, battery_first_refresh
+):
+    """A failed first refresh retries the entry and starts no platform."""
+    from homeassistant.exceptions import ConfigEntryNotReady
+
+    entry = _battery_entry()
+    entry.add_to_hass(hass)
+    mock_tibber_api.get_homes = AsyncMock(return_value=[{"id": "h1"}])
+    battery_first_refresh.side_effect = ConfigEntryNotReady("down")
+    forward = AsyncMock()
+
+    with contextlib.ExitStack() as stack:
+        for p in _setup_patches(hass, mock_tibber_api, forward):
+            stack.enter_context(p)
+        with pytest.raises(ConfigEntryNotReady):
+            await async_setup_entry(hass, entry)
+
+    forward.assert_not_awaited()
+    assert entry.entry_id not in hass.data[DOMAIN]
